@@ -11,6 +11,9 @@ port installProgress : (String -> msg) -> Sub msg
 port startDbInstall : () -> Cmd msg
 port requestDbStatus : () -> Cmd msg
 
+-- Presentation preferences are persisted by the browser and applied globally.
+port setDisplayPreferences : Encode.Value -> Cmd msg
+
 -- SEARCH
 port requestSearch : Encode.Value -> Cmd msg
 port receiveSearchResults : (Decode.Value -> msg) -> Sub msg

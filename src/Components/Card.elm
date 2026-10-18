@@ -2,6 +2,7 @@ module Components.Card exposing (view)
 
 import Html exposing (..)
 import Html.Attributes exposing (class)
+import String
 import Html.Events exposing (onClick)
 
 import Schema exposing (Block(..), CardAST)
@@ -32,7 +33,7 @@ viewBlock block =
             h2 [ class "block-main-title" ] [ text txt ]
 
         SubTitle txt ->
-            span [ class "block-sub-title" ] [ text txt ]
+            span [ class (if String.contains "【" txt then "block-sub-title traditional-variant" else "block-sub-title") ] [ text txt ]
 
         InlineTags tags ->
             div [ class "block-tags-row" ]

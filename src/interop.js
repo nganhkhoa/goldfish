@@ -30,14 +30,21 @@ export const onReady = async ({ app }) => {
   if (!app.ports) return;
 
   const reportDbStatus = async () => {
-    // Report the persisted install flag immediately. Waiting for IndexedDB
-    // here can leave a newly opened Settings page stuck on Checking.
-    const dictionaryReady =
-      localStorage.getItem('dict_db_loaded') === 'true'
-      && localStorage.getItem('dict_install_version') === '4';
-    send(app.ports.dbStatusReceived, dictionaryReady);
+    // The localStorage flags are only a cache. They can be missing or stale
+    // after an upgrade, while IndexedDB still contains a perfectly usable DB.
+    // Use the actual stores and record counts as the source of truth.
     try {
-      await database;
+      const db = await database;
+      const requiredStores = ['cn', 'jp', 'ko'];
+      const dictionaryReady = requiredStores.every((storeName) =>
+        db.objectStoreNames.contains(storeName)
+      ) && (await Promise.all(requiredStores.map((storeName) => db.count(storeName)))).every((count) => count > 0);
+
+      if (dictionaryReady) {
+        localStorage.setItem('dict_db_loaded', 'true');
+        localStorage.setItem('dict_install_version', '4');
+      }
+      send(app.ports.dbStatusReceived, dictionaryReady);
     } catch (error) {
       console.error('Database initialization failed:', error);
       send(app.ports.dbStatusReceived, false);
@@ -47,6 +54,43 @@ export const onReady = async ({ app }) => {
   // Subscribe before any awaits: Elm can issue requestDbStatus immediately
   // while onReady is still waiting for IndexedDB or Google APIs.
   app.ports.requestDbStatus?.subscribe(reportDbStatus);
+
+  // Keep typography and tone colors across sessions without coupling Elm to DOM APIs.
+  let preferences = JSON.parse(localStorage.getItem('goldfish_display_preferences') || '{}');
+  const applyPreferences = (next) => {
+    const merged = { ...preferences, ...next };
+    preferences = merged;
+    localStorage.setItem('goldfish_display_preferences', JSON.stringify(merged));
+    document.documentElement.dataset.scriptFont = merged.scriptFont || 'machine';
+    document.documentElement.dataset.toneScheme = merged.toneScheme || 'standard';
+    document.documentElement.dataset.pinyinStyle = merged.pinyinStyle || 'marks';
+    renderPinyin();
+  };
+  const toneMarks = {
+    a: ['ā','á','ǎ','à','a'], e: ['ē','é','ě','è','e'], i: ['ī','í','ǐ','ì','i'], o: ['ō','ó','ǒ','ò','o'], u: ['ū','ú','ǔ','ù','u'], ü: ['ǖ','ǘ','ǚ','ǜ','ü']
+  };
+  const renderPinyin = () => document.querySelectorAll('.block-sub-title, .fc-sub').forEach(node => {
+    const source = node.dataset.pinyinSource || node.textContent;
+    const style = document.documentElement.dataset.pinyinStyle || 'marks';
+    if (!/[a-zü]+[1-5]/i.test(source)) return;
+    node.dataset.pinyinSource = source;
+    if (node.dataset.pinyinStyle === style) return;
+    node.dataset.pinyinStyle = style;
+    const useNumbers = style === 'numbers';
+    node.innerHTML = source.replace(/([a-zü]+)([1-5])/gi, (_, syllable, number) => {
+      const tone = Number(number);
+      if (useNumbers) return `<span class="tone-${tone}">${syllable}${number}</span>`;
+      if (tone === 5) return `<span class="tone-5">${syllable}</span>`;
+      const vowel = syllable.match(/[aeiouü](?!.*[aeiouü])/i)?.[0]?.toLowerCase();
+      if (!vowel) return `<span class="tone-${tone}">${syllable}</span>`;
+      const marked = syllable.replace(new RegExp(vowel, 'i'), toneMarks[vowel][tone - 1]);
+      return `<span class="tone-${tone}">${marked}</span>`;
+    });
+  });
+  new MutationObserver(renderPinyin).observe(document.body, { childList: true, subtree: true });
+  renderPinyin();
+  applyPreferences(preferences);
+  app.ports.setDisplayPreferences?.subscribe(applyPreferences);
 
   // Register all ports before awaiting anything, including Google APIs.
   const reloadNotebook = async () => {

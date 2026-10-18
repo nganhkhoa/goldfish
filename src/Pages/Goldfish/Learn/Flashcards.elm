@@ -19,6 +19,7 @@ import Time
 import Task
 import Random
 import Random.List
+import String
 
 type alias Model =
     { session : Maybe Session
@@ -180,7 +181,7 @@ renderQuestionBlock : Block -> Maybe (Html Msg)
 renderQuestionBlock block =
     case block of
         MainTitle titleText -> Just (h1 [ class "block-main-title" ] [ text titleText ])
-        SubTitle subText -> Just (p [ class "block-sub-title" ] [ text subText ])
+        SubTitle subText -> Just (p [ class (if String.contains "【" subText then "block-sub-title traditional-variant" else "block-sub-title") ] [ text subText ])
         _ -> Nothing
 
 renderAnswerBlock : Block -> Maybe (Html Msg)

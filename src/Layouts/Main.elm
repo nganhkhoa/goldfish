@@ -33,14 +33,18 @@ layout props shared route =
 type alias Model =
     { isMobileMenuOpen : Bool
     , databaseReady : Bool
+    , databaseStatusChecked : Bool
     }
 
 init : () -> ( Model, Effect Msg )
 init _ =
     ( { isMobileMenuOpen = False
       , databaseReady = False
+      , databaseStatusChecked = False
       }
-    , Effect.none
+    -- Every page uses this layout, so the global setup banner must ask the
+    -- actual IndexedDB status instead of waiting for Settings to do it.
+    , Effect.sendCmd (Ports.requestDbStatus ())
     )
 
 
@@ -93,7 +97,7 @@ update msg model =
             ( model , Effect.none)
 
         ReceivedDatabaseStatus s ->
-            ( { model | databaseReady = s }
+            ( { model | databaseReady = s, databaseStatusChecked = True }
             , Effect.none
             )
 
@@ -116,10 +120,10 @@ view shared { toContentMsg, model, content } =
                 [ class "page-content"
                 , Html.Attributes.map toContentMsg (onClick CloseMenu)
                 ]
-                ((if model.databaseReady then
-                    []
-                  else
+                ((if model.databaseStatusChecked && not model.databaseReady then
                     [ Html.map toContentMsg notifySetupRequirement ]
+                  else
+                    []
                  )
                     ++ content.body
                 )
