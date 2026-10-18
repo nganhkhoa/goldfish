@@ -1,7 +1,7 @@
 module Components.Card exposing (view)
 
 import Html exposing (..)
-import Html.Attributes exposing (class)
+import Html.Attributes exposing (class, attribute)
 import String
 import Html.Events exposing (onClick)
 
@@ -33,7 +33,11 @@ viewBlock block =
             h2 [ class "block-main-title" ] [ text txt ]
 
         SubTitle txt ->
-            span [ class (if String.contains "【" txt then "block-sub-title traditional-variant" else "block-sub-title") ] [ text txt ]
+            span
+                [ class (if String.contains "【" txt then "block-sub-title traditional-variant" else "block-sub-title")
+                , attribute "data-pinyin-source" txt
+                ]
+                [ text txt ]
 
         InlineTags tags ->
             div [ class "block-tags-row" ]

@@ -73,8 +73,12 @@ export const onReady = async ({ app }) => {
     const source = node.dataset.pinyinSource || node.textContent;
     const style = document.documentElement.dataset.pinyinStyle || 'marks';
     if (!/[a-zü]+[1-5]/i.test(source)) return;
+    // Elm can reuse a rendered node when pagination changes. In that case the
+    // style is unchanged, but the pinyin source may have changed underneath
+    // the DOM node. Track both values so we never render the previous item's
+    // tone-marked HTML with the next item's source text.
+    if (node.dataset.pinyinStyle === style && node.dataset.pinyinRenderedSource === source) return;
     node.dataset.pinyinSource = source;
-    if (node.dataset.pinyinStyle === style) return;
     node.dataset.pinyinStyle = style;
     const useNumbers = style === 'numbers';
     node.innerHTML = source.replace(/([a-zü]+)([1-5])/gi, (_, syllable, number) => {
@@ -86,8 +90,15 @@ export const onReady = async ({ app }) => {
       const marked = syllable.replace(new RegExp(vowel, 'i'), toneMarks[vowel][tone - 1]);
       return `<span class="tone-${tone}">${marked}</span>`;
     });
+    node.dataset.pinyinRenderedSource = source;
   });
-  new MutationObserver(renderPinyin).observe(document.body, { childList: true, subtree: true });
+  new MutationObserver(renderPinyin).observe(document.body, {
+    childList: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: ['data-pinyin-source'],
+    subtree: true,
+  });
   renderPinyin();
   applyPreferences(preferences);
   app.ports.setDisplayPreferences?.subscribe(applyPreferences);

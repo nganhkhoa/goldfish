@@ -1,7 +1,7 @@
 module Components.Flashcard exposing (Config, view)
 
 import Html exposing (..)
-import Html.Attributes exposing (class, title)
+import Html.Attributes exposing (class, title, attribute)
 import String
 import Html.Events exposing (onClick, stopPropagationOn)
 import Json.Decode as Decode
@@ -112,7 +112,12 @@ renderBlock : Block -> Html msg
 renderBlock block =
     case block of
         MainTitle txt -> h2 [ class "fc-main" ] [ text txt ]
-        SubTitle txt -> h3 [ class (if String.contains "【" txt then "fc-sub traditional-variant" else "fc-sub") ] [ text txt ]
+        SubTitle txt ->
+            h3
+                [ class (if String.contains "【" txt then "fc-sub traditional-variant" else "fc-sub")
+                , attribute "data-pinyin-source" txt
+                ]
+                [ text txt ]
         Meaning txt -> p [ class "fc-mean" ] [ text txt ]
         DictionaryEntry e -> p [ class "fc-mean" ] [ text (e.pos ++ ": " ++ e.def) ]
         _ -> text ""
