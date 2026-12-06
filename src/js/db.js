@@ -69,6 +69,7 @@ export const overwriteNotebook = async (remoteData) => {
 };
 
 export const getNotebook = async () => {
+  const db = await dbPromise;
   const notebook = await db.getAll(NOTEBOOK_STORE_NAME);
   return notebook;
 }

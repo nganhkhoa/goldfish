@@ -1,0 +1,258 @@
+// A self-contained search view. The host owns language selection and persistence.
+const caches = new WeakMap();
+const PAGE_SIZE = 20;
+const MAX_PATTERN = 128;
+const MAX_WILDCARDS = 12;
+const MAX_WORK = 40000000;
+const BATCH = 1000;
+let nextId = 0;
+
+const normalize = value => String(value ?? '').normalize('NFKC').toLowerCase().trim();
+// Only pinyin gets this additional equivalence; punctuation in other fields is literal.
+const pinyinKey = value => normalize(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[0-9\s'’\-·]/g, '');
+const yieldToBrowser = () => new Promise(resolve => setTimeout(resolve, 0));
+
+function parseQuery(raw) {
+  const input = Array.from(String(raw).trim());
+  if (input.length > MAX_PATTERN) throw new Error(`Search is too long (maximum ${MAX_PATTERN} characters).`);
+  const tokens = [];
+  let wildcards = 0;
+  let literal = '';
+  const flush = () => { if (literal) { tokens.push({ literal }); literal = ''; } };
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (ch === '\\') {
+      if (++i === input.length) throw new Error('A backslash must be followed by *, ?, or another backslash.');
+      if (!['*', '?', '\\'].includes(input[i])) throw new Error('Use backslash only to escape *, ?, or another backslash.');
+      literal += input[i];
+    } else if (ch === '*' || ch === '?') {
+      flush();
+      wildcards++;
+      if (!(ch === '*' && tokens[tokens.length - 1]?.op === '*')) tokens.push({ op: ch });
+    } else literal += ch;
+  }
+  flush();
+  if (wildcards > MAX_WILDCARDS) throw new Error(`Too many wildcards (maximum ${MAX_WILDCARDS}).`);
+  if (!tokens.some(token => token.literal && normalize(token.literal))) {
+    throw new Error('Enter at least one search character; wildcard-only searches are too broad.');
+  }
+  return { tokens, wildcard: wildcards > 0 };
+}
+
+function queryForField(query, compact) {
+  const key = compact ? pinyinKey : normalize;
+  // Don't trim internal spaces around wildcard boundaries.
+  const convert = text => compact ? pinyinKey(text) : String(text).normalize('NFKC').toLowerCase();
+  const tokens = query.tokens.flatMap(t => t.op ? [t] : Array.from(convert(t.literal), char => ({ char })));
+  if (!tokens.some(t => t.char && (compact || !/^\s$/u.test(t.char)))) return null;
+  if (!query.wildcard) return { text: key(query.tokens.map(t => t.literal || '').join('')) };
+  return { tokens };
+}
+
+// Greedy glob matcher over code points; no regular expressions or user code.
+function globMatches(text, tokens) {
+  const chars = Array.from(text);
+  let i = 0, j = 0, star = -1, retry = 0;
+  while (i < chars.length) {
+    if (j < tokens.length && (tokens[j].op === '?' || tokens[j].char === chars[i])) { i++; j++; }
+    else if (j < tokens.length && tokens[j].op === '*') { star = j++; retry = i; }
+    else if (star !== -1) { j = star + 1; i = ++retry; }
+    else return false;
+  }
+  while (j < tokens.length && tokens[j].op === '*') j++;
+  return j === tokens.length;
+}
+
+function fieldsFor(entry, lang, english) {
+  const fields = [];
+  const add = (value, kind, pinyin = false) => {
+    if (Array.isArray(value)) { value.forEach(v => add(v, kind, pinyin)); return; }
+    if (typeof value !== 'string' || !value.trim()) return;
+    fields.push({ value: normalize(value), kind, pinyin });
+  };
+  if (lang === 'cn') {
+    add(entry.simplified, 0); add(entry.traditional, 1); add(entry.pinyin, 2, true);
+  } else if (lang === 'jp') {
+    add(entry.word, 0); add(entry.alternatives, 1); add(entry.furigana, 2);
+  } else {
+    add(entry.word, 0); add(entry.hanja, 1); add(entry.pronunciation, 2);
+  }
+  if (english) add(entry.meaning, 3);
+  return fields;
+}
+
+function tier(kind, match) {
+  if (kind === 3) return 7 + match;
+  if (match === 0) return kind;
+  if (match === 1) return kind === 2 ? 4 : 3;
+  return 5;
+}
+
+function compareText(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
+function headword(entry, lang) { return String((lang === 'cn' ? entry.simplified : entry.word) ?? ''); }
+function compareResults(a, b) {
+  return a.score - b.score || a.equivalent - b.equivalent || compareText(a.head, b.head) ||
+    compareText(a.reading, b.reading) || compareText(a.id, b.id) || a.index - b.index;
+}
+
+function entriesFor(api, lang) {
+  let cache = caches.get(api);
+  if (!cache) { cache = new Map(); caches.set(api, cache); }
+  if (!cache.has(lang)) {
+    const promise = Promise.resolve().then(() => api.getEntries(lang)).then(entries => {
+      if (!Array.isArray(entries)) throw new Error('Dictionary data is unavailable.');
+      return entries;
+    }).catch(error => { if (cache.get(lang) === promise) cache.delete(lang); throw error; });
+    cache.set(lang, promise);
+  }
+  return cache.get(lang);
+}
+
+async function search(entries, lang, query, english, current) {
+  const plain = queryForField(query, false);
+  const compact = queryForField(query, true);
+  let work = 0;
+  const results = [];
+  for (let index = 0; index < entries.length; index++) {
+    if (index && index % BATCH === 0) { await yieldToBrowser(); if (!current()) return null; }
+    const entry = entries[index];
+    if (!entry || typeof entry !== 'object') continue;
+    let best = Infinity, equivalent = Infinity;
+    for (const field of fieldsFor(entry, lang, english)) {
+      const variants = [{ text: field.value, pattern: plain, equivalent: 0 }];
+      if (field.pinyin && compact) variants.push({ text: pinyinKey(field.value), pattern: compact, equivalent: 1 });
+      for (const variant of variants) {
+        if (!variant.pattern || !variant.text) continue;
+        // Bound adversarial glob backtracking as well as total scanned text.
+        work += variant.text.length * (query.wildcard ? variant.pattern.tokens.length : 1);
+        if (work > MAX_WORK) throw new Error('Query too broad to search safely. Add more characters or remove wildcards.');
+        let score;
+        if (query.wildcard) {
+          if (!globMatches(variant.text, variant.pattern.tokens)) continue;
+          score = field.kind;
+        } else {
+          const q = variant.pattern.text;
+          if (!q) continue;
+          const match = variant.text === q ? 0 : variant.text.startsWith(q) ? 1 : variant.text.includes(q) ? 2 : -1;
+          if (match < 0) continue;
+          score = tier(field.kind, match);
+        }
+        if (score < best || (score === best && variant.equivalent < equivalent)) { best = score; equivalent = variant.equivalent; }
+      }
+    }
+    if (best !== Infinity) results.push({ entry, index, score: best, equivalent,
+      head: normalize(headword(entry, lang)), reading: normalize(entry.pinyin || entry.furigana || entry.pronunciation), id: String(entry.id ?? '') });
+  }
+  results.sort(compareResults);
+  return results;
+}
+
+/** Mount a dictionary search view. Remount after a language change. */
+export async function mountSearch(container, api) {
+  const lang = api.language();
+  const escape = value => api.escape(String(value ?? ''));
+  const unique = `v2-search-${++nextId}`;
+  let active = true, generation = 0, page = 0, results = [], submitted = '';
+  let composing = false;
+  const saved = new Map();
+  const saving = new Set();
+  const langTag = lang === 'cn' ? 'zh-Hans' : lang === 'jp' ? 'ja' : 'ko';
+  const placeholder = lang === 'cn' ? 'Characters or pinyin' : lang === 'jp' ? 'Word or kana' : 'Word or Hanja';
+  container.innerHTML = `<section class="search-view" aria-labelledby="${unique}-title">
+    <h1 id="${unique}-title">Dictionary search</h1>
+    <form class="search-form" role="search">
+      <label for="${unique}-input">Search the dictionary</label>
+      <div><input id="${unique}-input" name="query" type="search" autocomplete="off" placeholder="${placeholder}"> <button type="submit">Search</button> <button type="button" data-action="clear">Clear</button></div>
+      <label><input type="checkbox" name="english"> Search English meanings</label>
+    </form>
+    <details><summary>Search tips</summary><p>Search is case-insensitive. Use * for zero or more characters and ? for one Unicode code point; wildcard patterns match the whole field. Escape a literal *, ? or backslash with a backslash. For Chinese, pinyin tone marks, numbers and spaces are optional.</p></details>
+    <p class="search-status" role="status" aria-live="polite"></p>
+    <div class="search-results"></div><nav class="search-pagination" aria-label="Search result pages"></nav>
+  </section>`;
+  const form = container.querySelector('form');
+  const input = form.elements.query;
+  const english = form.elements.english;
+  const status = container.querySelector('.search-status');
+  const list = container.querySelector('.search-results');
+  const nav = container.querySelector('.search-pagination');
+
+  function render() {
+    const start = page * PAGE_SIZE;
+    const rows = results.slice(start, start + PAGE_SIZE);
+    status.textContent = results.length ? `Results for “${submitted}”: ${start + 1}–${start + rows.length} of ${results.length} matches.` : `No results for “${submitted}”. Try another spelling or search English meanings.`;
+    list.innerHTML = rows.map(({ entry }, offset) => {
+      const word = headword(entry, lang);
+      const reading = lang === 'cn' ? entry.pinyin : lang === 'jp' ? entry.furigana : entry.pronunciation;
+      const variant = lang === 'cn' ? (entry.traditional !== entry.simplified ? entry.traditional : '') : lang === 'ko' ? entry.hanja : (Array.isArray(entry.alternatives) ? entry.alternatives.join('、') : entry.alternatives);
+      const isSaved = saved.has(entry.id) ? saved.get(entry.id) : !!entry.isSaved;
+      const disabled = isSaved || saving.has(entry.id) || entry.id == null;
+      return `<article class="search-result"><h2 lang="${langTag}">${escape(word)}</h2>${reading ? `<p class="search-reading"${lang === 'jp' ? ' lang="ja"' : ''}>${escape(reading)}</p>` : ''}${variant ? `<p class="search-variant" lang="${lang === 'cn' ? 'zh-Hant' : langTag}">${escape(variant)}</p>` : ''}${entry.meaning ? `<p class="search-meaning" lang="en">${escape(entry.meaning)}</p>` : ''}<button type="button" data-save="${offset}" ${disabled ? 'disabled' : ''} aria-label="${escape(isSaved ? `Saved ${word} to notebook` : `Save ${word} to notebook`)}">${isSaved ? 'Saved' : saving.has(entry.id) ? 'Saving…' : 'Save'}</button></article>`;
+    }).join('');
+    const totalPages = Math.ceil(results.length / PAGE_SIZE);
+    nav.innerHTML = totalPages > 1 ? `<button type="button" data-action="prev" ${page === 0 ? 'disabled' : ''}>Previous</button> <span>Page ${page + 1} of ${totalPages}</span> <button type="button" data-action="next" ${page + 1 >= totalPages ? 'disabled' : ''}>Next</button>` : '';
+    if (typeof api.isSaved === 'function') {
+      const renderedGeneration = generation;
+      rows.forEach(({ entry }) => {
+        if (entry.id == null || saved.has(entry.id)) return;
+        // Mark pending to avoid duplicate checks during pagination/rerenders.
+        saved.set(entry.id, !!entry.isSaved);
+        Promise.resolve().then(() => api.isSaved(lang, entry.id)).then(value => {
+          if (!active || saving.has(entry.id) || saved.get(entry.id) === true) return;
+          saved.set(entry.id, !!value); if (value && renderedGeneration === generation) render();
+        }).catch(() => {});
+      });
+    }
+  }
+  async function run() {
+    const request = ++generation;
+    const raw = input.value;
+    const includeEnglish = english.checked;
+    submitted = raw.trim(); page = 0; results = [];
+    list.innerHTML = ''; nav.innerHTML = '';
+    let query;
+    try { query = parseQuery(raw); } catch (error) { status.textContent = error.message; return; }
+    status.textContent = 'Searching…';
+    const current = () => active && request === generation;
+    try {
+      const entries = await entriesFor(api, lang);
+      if (!current()) return;
+      const found = await search(entries, lang, query, includeEnglish, current);
+      if (!current() || !found) return;
+      results = found; render();
+    } catch (error) {
+      if (current()) status.textContent = error?.message || 'Search failed. Please try again.';
+    }
+  }
+  const onSubmit = event => { event.preventDefault(); if (!composing && !event.isComposing) run(); };
+  const onCompositionStart = () => { composing = true; };
+  const onCompositionEnd = () => { composing = false; };
+  const onClick = async event => {
+    const button = event.target.closest('button');
+    if (!button || !container.contains(button)) return;
+    const action = button.dataset.action;
+    if (action === 'clear') { ++generation; input.value = ''; results = []; submitted = ''; page = 0; list.innerHTML = ''; nav.innerHTML = ''; status.textContent = ''; input.focus(); }
+    else if (action === 'prev' || action === 'next') { page += action === 'prev' ? -1 : 1; render(); }
+    else if (button.dataset.save !== undefined) {
+      const item = results[page * PAGE_SIZE + Number(button.dataset.save)];
+      if (!item || item.entry.id == null || saving.has(item.entry.id) || saved.get(item.entry.id)) return;
+      const id = item.entry.id;
+      const saveGeneration = generation;
+      saving.add(id); render();
+      try { await api.save(lang, id); saved.set(id, true); if (active) api.notify('Saved to notebook.'); }
+      catch (error) { if (active) api.notify(error?.message || 'Could not save to notebook.'); }
+      finally { saving.delete(id); if (active && saveGeneration === generation) render(); }
+    }
+  };
+  form.addEventListener('submit', onSubmit);
+  input.addEventListener('compositionstart', onCompositionStart);
+  input.addEventListener('compositionend', onCompositionEnd);
+  container.addEventListener('click', onClick);
+  if (typeof api.searchQuery === 'string' && api.searchQuery.trim()) { input.value = api.searchQuery; run(); }
+  return () => {
+    active = false; ++generation;
+    form.removeEventListener('submit', onSubmit);
+    input.removeEventListener('compositionstart', onCompositionStart);
+    input.removeEventListener('compositionend', onCompositionEnd);
+    container.removeEventListener('click', onClick);
+  };
+}

@@ -148,7 +148,8 @@ viewHeader shared model =
 
         , nav [ classList [ ( "header-nav", True ), ( "is-open", model.isMobileMenuOpen ) ] ]
             [ div [ class "nav-left" ]
-                [ a [ Route.Path.href Route.Path.Goldfish
+                [ a [ href "/v2/index.html", class "nav-link v2-app-link" ] [ text "Goldfish 2.0 Preview" ]
+                , a [ Route.Path.href Route.Path.Goldfish
                     , class "nav-link"
                     , onClick ToggleMenu
                     ] [ text "Search" ]

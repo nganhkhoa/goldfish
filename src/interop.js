@@ -27,6 +27,14 @@ const waitForGoogle = () => new Promise((resolve) => {
 });
 
 export const onReady = async ({ app }) => {
+  // Resolve beside the deployed main stylesheet so GitHub Pages subpaths work.
+  document.addEventListener('click', (event) => {
+    const link = event.target.closest?.('.v2-app-link');
+    if (!link) return;
+    event.preventDefault();
+    const stylesheet = document.querySelector('link[href$="/main.css"]');
+    window.location.assign(new URL('v2/index.html', stylesheet?.href || window.location.origin + '/').href);
+  });
   if (!app.ports) return;
 
   const reportDbStatus = async () => {

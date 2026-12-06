@@ -1,1 +1,8 @@
-{}
+{
+  "devDependencies": {
+    "fake-indexeddb": "^6.2.9"
+  },
+  "scripts": {
+    "test": "node --test tests/v2/*.mjs"
+  }
+}
