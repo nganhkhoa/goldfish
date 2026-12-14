@@ -1,5 +1,6 @@
 {
   "devDependencies": {
+    "elm-land": "0.20.1",
     "fake-indexeddb": "^6.2.9"
   },
   "scripts": {

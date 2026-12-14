@@ -2,6 +2,8 @@ import { createStorage } from './storage.js';
 import { mountSearch } from './search.js';
 import { mountLearn } from './learn.js';
 import { mountReader } from './reader.js';
+import { mountEntry } from './entry.js';
+import { mountNotebook } from './notebook.js';
 
 const store = createStorage();
 const content = document.querySelector('#content');
@@ -10,22 +12,61 @@ const notice = document.querySelector('#notice');
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
 let language = localStorage.getItem('goldfish-v2-language') || 'cn';
 if (!['cn','jp','ko'].includes(language)) language = 'cn';
-let view = 'search', cleanup = null, mountGeneration = 0, ready = false;
-const api = { ...store, language: () => language, escape: esc, notify: text => { notice.textContent = text; } };
+let view = 'search', entryId = null, searchQuery = '', cleanup = null, mountGeneration = 0, ready = false;
+let currentUrl = location.href;
+const entryUrl = (lang, id) => `#/entry/${encodeURIComponent(lang)}/${encodeURIComponent(String(id))}`;
+function routeUrl(nextView, lang, id = null, query = '') {
+  if (nextView === 'entry') return entryUrl(lang, id);
+  const params = new URLSearchParams({ lang });
+  if (nextView === 'search' && query) params.set('q', query);
+  return `#/${nextView}?${params}`;
+}
+function readRoute() {
+  const raw = location.hash.slice(1);
+  if (!raw) return { view: 'search', lang: language, query: '' };
+  const [path, query = ''] = raw.split('?', 2);
+  const pieces = path.split('/');
+  try {
+    if (pieces[1] === 'entry' && pieces.length === 4) return { view: 'entry', lang: decodeURIComponent(pieces[2]), id: decodeURIComponent(pieces[3]) };
+    const next = pieces[1];
+    if (!['search', 'learn', 'reader', 'notebook', 'backup'].includes(next) || pieces.length !== 2) return { view: 'search', lang: language, query: '' };
+    const params = new URLSearchParams(query);
+    return { view: next, lang: ['cn','jp','ko'].includes(params.get('lang')) ? params.get('lang') : language, query: params.get('q') || '' };
+  } catch (_) { return { view: 'search', lang: language, query: '' }; }
+}
+function applyRoute() {
+  const route = readRoute(); view = route.view; entryId = route.id ?? null; searchQuery = route.query || '';
+  if (['cn','jp','ko'].includes(route.lang)) { language = route.lang; try { localStorage.setItem('goldfish-v2-language', language); } catch (_) {} }
+  currentUrl = location.href;
+}
+function mayNavigate() {
+  if (!cleanup?.canNavigate || cleanup.canNavigate()) return true;
+  const state = cleanup.navigationState();
+  if (state.pending) { notice.textContent = cleanup.navigationMessage(); return false; }
+  return confirm(`${cleanup.navigationMessage()}\n\nDiscard the unsaved in-memory changes and leave? You can cancel to retry or export the draft first.`);
+}
+function navigate(url) {
+  if (!mayNavigate()) return;
+  history.pushState(null, '', url); applyRoute(); render();
+}
+const api = { ...store, language: () => language, escape: esc, entryUrl, notify: text => { notice.textContent = text; },
+  setSearchQuery: query => { if (view !== 'search') return; searchQuery = query; history.replaceState(null, '', routeUrl('search', language, null, query)); currentUrl = location.href; } };
 // Learning backup has its own explicit controls; never silently start Drive sync.
 delete api.syncLearning;
 function setControls() {
+  document.body.dataset.view = view;
   document.querySelectorAll('[data-lang]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.lang === language)));
-  document.querySelectorAll('[data-view]').forEach(b => b.setAttribute('aria-current', b.dataset.view === view ? 'page' : 'false'));
+  document.querySelectorAll('[data-view]').forEach(b => b.setAttribute('aria-current', (b.dataset.view === view || (view === 'entry' && b.dataset.view === 'search')) ? 'page' : 'false'));
 }
 async function render() {
   const generation = ++mountGeneration;
   cleanup?.(); cleanup = null; notice.textContent = ''; setControls();
   const node = document.createElement('div'); content.replaceChildren(node);
   if (view === 'backup') { mountBackup(node); return; }
-  if (!ready) { node.innerHTML = '<p>Install the dictionaries above to begin.</p>'; return; }
+  if (!ready && view !== 'notebook') { node.innerHTML = '<p>Install the dictionaries above to begin.</p>'; return; }
   try {
-    const unmount = await ({ search: mountSearch, learn: mountLearn, reader: mountReader })[view](node, api);
+    api.searchQuery = searchQuery;
+    const unmount = view === 'entry' ? await mountEntry(node, api, { lang: readRoute().lang, id: entryId }) : await ({ search: mountSearch, learn: mountLearn, reader: mountReader, notebook: mountNotebook })[view](node, api);
     if (generation !== mountGeneration) { if (typeof unmount === 'function') unmount(); return; }
     cleanup = typeof unmount === 'function' ? unmount : null;
   } catch (error) { if (generation === mountGeneration) node.textContent = `Unable to open this view: ${error.message || error}`; }
@@ -33,16 +74,30 @@ async function render() {
 async function checkDictionaries() {
   try {
     const status = await store.dictionaryStatus(); ready = status.ready;
-    setup.hidden = ready;
-    if (!ready) setup.innerHTML = `<section class="setup"><h2>Set up your dictionaries</h2><p>Download the Chinese, Japanese and Korean dictionaries into this browser. Existing dictionary and notebook data will be preserved. Downloads require network access and browser storage.</p><p>Installed entries: Chinese ${status.counts.cn}, Japanese ${status.counts.jp}, Korean ${status.counts.ko}.</p><button id="install" type="button">Install dictionaries</button><p id="install-status" role="status"></p></section>`;
-    if (!ready) setup.querySelector('#install').onclick = async event => {
-      const installButton = event.currentTarget;
-      installButton.disabled = true;
+    setup.hidden = ready && !status.counts.jp;
+    setup.innerHTML = `${!ready ? `<section class="setup"><h2>Set up your dictionaries</h2><p>Download the Chinese, Japanese and Korean dictionaries into this browser. Existing dictionary and notebook data will be preserved. Downloads require network access and browser storage.</p><p>Installed entries: Chinese ${status.counts.cn}, Japanese ${status.counts.jp}, Korean ${status.counts.ko}.</p><button id="install" type="button">Install dictionaries</button><p id="install-status" role="status"></p></section>` : ''}
+      ${status.counts.jp ? `<details class="setup"><summary>Japanese dictionary update</summary><p>Optionally download missing JMdict entries. Existing entries, notebook and learning progress are preserved. Requires network access and storage; reopen the current view to see additions.</p><button id="update-japanese" type="button">Add missing Japanese entries</button><p id="update-japanese-status" role="status" aria-live="polite"></p></details>` : ''}`;
+    const buttons = () => setup.querySelectorAll('button');
+    const installButton = setup.querySelector('#install');
+    if (installButton) installButton.onclick = async () => {
+      buttons().forEach(button => { button.disabled = true; });
       const statusLine = setup.querySelector('#install-status');
+      statusLine.textContent = 'Starting download…';
       try {
         await store.installDictionaries({onProgress: p => { statusLine.textContent = `${p.language.toUpperCase()}: ${p.phase} ${p.count.toLocaleString()} entries`; }});
         await checkDictionaries(); await render();
-      } catch (error) { statusLine.textContent = `Installation failed: ${error.message || error}. Existing data was not erased; retry when ready.`; installButton.disabled = false; }
+      } catch (error) { statusLine.textContent = `Installation failed: ${error.message || error}. Existing data was not erased; retry when ready.`; buttons().forEach(button => { button.disabled = false; }); }
+    };
+    const updateButton = setup.querySelector('#update-japanese');
+    if (updateButton) updateButton.onclick = async () => {
+      buttons().forEach(button => { button.disabled = true; });
+      const statusLine = setup.querySelector('#update-japanese-status');
+      statusLine.textContent = 'Starting Japanese dictionary download…';
+      try {
+        const result = await store.updateJapaneseDictionary({onProgress: p => { statusLine.textContent = `${p.phase === 'download' ? 'Downloaded' : 'Comparing'} ${p.count.toLocaleString()} Japanese entries…`; }});
+        statusLine.textContent = `Update complete: ${result.added.toLocaleString()} added, ${result.existingIds.toLocaleString()} already present by ID, ${result.equivalent.toLocaleString()} matched existing legacy entries. Reopen the current view to see additions.`;
+      } catch (error) { statusLine.textContent = `Japanese update failed: ${error.message || error}. No changes from this update were saved; you can retry.`; }
+      finally { buttons().forEach(button => { button.disabled = false; }); }
     };
   } catch (error) { setup.hidden = false; setup.textContent = `Cannot access local dictionary: ${error.message || error}. Check browser storage and reload.`; }
 }
@@ -69,14 +124,19 @@ function mountBackup(node) {
   });
 }
 document.addEventListener('click', event => {
-  const target = event.target.closest('[data-view],[data-lang]'); if (!target) return;
-  if (cleanup?.canNavigate && !cleanup.canNavigate()) {
-    const state = cleanup.navigationState();
-    if (state.pending) { notice.textContent = cleanup.navigationMessage(); return; }
-    if (!confirm(`${cleanup.navigationMessage()}\n\nDiscard the unsaved in-memory changes and leave? You can cancel to retry or export the draft first.`)) return;
+  const link = event.target.closest('a[data-route]');
+  if (link) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || link.hasAttribute('download') || (link.target && link.target !== '_self')) return;
+    event.preventDefault(); navigate(link.href); return;
   }
-  if (target.dataset.view) view = target.dataset.view;
-  if (target.dataset.lang && target.dataset.lang !== language) { language = target.dataset.lang; localStorage.setItem('goldfish-v2-language', language); }
-  render();
+  const target = event.target.closest('[data-view],[data-lang]'); if (!target) return;
+  const nextView = target.dataset.view || (view === 'entry' ? 'search' : view);
+  const nextLang = target.dataset.lang || language;
+  if (nextView === view && nextLang === language) return;
+  navigate(routeUrl(nextView, nextLang));
 });
-await checkDictionaries(); await render();
+window.addEventListener('popstate', () => {
+  if (!mayNavigate()) { history.pushState(null, '', currentUrl); return; }
+  applyRoute(); render();
+});
+applyRoute(); await checkDictionaries(); await render();

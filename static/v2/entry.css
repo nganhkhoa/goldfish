@@ -1,0 +1,93 @@
+/* Dictionary entry: deliberately scoped so the host's other views stay untouched. */
+.entry-view {
+  --entry-purple: #68388e;
+  --entry-purple-deep: #45225f;
+  --entry-nav: #30233a;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  background: var(--surface);
+  box-shadow: 0 14px 40px rgba(49, 33, 30, .08);
+}
+.entry-view > h1, .entry-view > .entry-status { margin: 1.3rem 1.5rem; }
+.entry-view > .entry-status { color: var(--muted); }
+.entry-hero {
+  padding: 2.5rem 1.5rem 2rem;
+  color: #fff;
+  text-align: center;
+  background: linear-gradient(135deg, var(--entry-purple-deep), var(--entry-purple) 60%, #8a4b97);
+}
+.entry-kicker {
+  margin: 0 0 1rem;
+  color: #f0dcf6;
+  font-size: .72rem;
+  font-weight: 700;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+#content .entry-view .entry-headword {
+  margin: 0;
+  color: #fff;
+  font-size: clamp(3.5rem, 10vw, 6.5rem);
+  font-weight: 600;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+#content .entry-view .entry-headword[lang=zh-Hans] { font-family: 'Kaiti SC', KaiTi, STKaiti, 'Noto Serif SC', serif; }
+#content .entry-view .entry-headword[lang=ja] { font-family: 'Hiragino Mincho ProN', 'Yu Mincho', 'Noto Serif JP', serif; }
+#content .entry-view .entry-headword[lang=ko] { font-family: 'Noto Serif KR', Batang, serif; }
+.entry-hero-meaning {
+  max-width: 38rem;
+  margin: .65rem auto 0;
+  color: #f6eaf8;
+  font-size: clamp(1rem, 2.3vw, 1.25rem);
+  overflow-wrap: anywhere;
+}
+.entry-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: .6rem; margin-top: 1.5rem; }
+.entry-actions button { min-height: 2.65rem; border-color: rgba(255,255,255,.65); font-size: .88rem; font-weight: 650; }
+.entry-actions .entry-save { background: #fff8f2; color: #45225f; }
+.entry-actions .entry-copy { background: transparent; color: #fff; }
+.entry-actions button:hover:not(:disabled) { border-color: #fff; box-shadow: 0 0 0 1px #fff; }
+.entry-actions button:disabled { opacity: .8; }
+.entry-action-status p { margin: .55rem 0 0; color: #fff; font-size: .85rem; }
+.entry-action-status p:empty { display: none; }
+.entry-nav { display: flex; gap: .3rem; overflow-x: auto; padding: .4rem 1rem; background: var(--entry-nav); }
+.entry-nav button { flex: 0 0 auto; border: 0; background: transparent; color: #f9f2fa; border-radius: .45rem; padding: .75rem .9rem; font-size: .86rem; font-weight: 650; }
+.entry-nav button:hover { background: rgba(255,255,255,.13); }
+.entry-view button:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.entry-content { padding: .5rem 2rem 1rem; }
+.entry-panel { padding: 1.5rem 0; }
+.entry-panel + .entry-panel { border-top: 1px solid var(--line); }
+.entry-panel h2 { margin: 0 0 1rem; color: var(--ink); font-size: 1.15rem; letter-spacing: -.02em; scroll-margin-top: 1rem; }
+.entry-meaning { margin: 0; color: var(--ink); font-size: 1.1rem; overflow-wrap: anywhere; }
+.entry-fields { display: grid; gap: .75rem; margin: 0; }
+.entry-field { display: grid; grid-template-columns: minmax(8rem, 12rem) 1fr; gap: .4rem 1rem; padding: .85rem 1rem; border: 1px solid var(--line); border-radius: .65rem; background: var(--paper); }
+.entry-field dt { align-self: center; color: var(--muted); font-size: .82rem; font-weight: 700; }
+.entry-field dd { margin: 0; color: var(--ink); font-size: 1.1rem; overflow-wrap: anywhere; }
+.entry-unavailable, .entry-limitation { color: var(--muted); font-size: .9rem; }
+.entry-limitation { margin: 1rem 0 0; }
+:root[data-theme="dark"] .entry-view { --entry-purple: #643783; --entry-purple-deep: #38204e; --entry-nav: #211a29; box-shadow: 0 14px 40px rgba(0,0,0,.18); }
+@media (max-width: 550px) {
+  .entry-hero { padding: 2rem 1rem 1.5rem; }
+  .entry-content { padding: .25rem 1.1rem .75rem; }
+  .entry-field { grid-template-columns: 1fr; }
+  .entry-nav { padding-inline: .4rem; }
+}
+@media (prefers-reduced-motion: reduce) { .entry-view { scroll-behavior: auto; } }
+
+/* Entry pages put the word, rather than the global introduction, first. */
+body[data-view="entry"] main > .intro { display:none; }
+body[data-view="entry"] #content { margin-top:0; }
+body[data-view="entry"] main { padding-top:1.5rem; }
+
+/* Shared visual rhythm with the rest of the workspace. */
+.entry-view { box-shadow: var(--shadow); }
+.entry-hero { background: linear-gradient(135deg, #45225f, #68388e 62%, #825095); }
+.entry-actions { gap: .5rem; margin-top: 1.3rem; }
+.entry-actions button { min-height: 0; padding: .55rem .85rem; }
+.entry-nav { background: #30233a; }
+.entry-nav button { padding: .65rem .8rem; }
+.entry-hero button:focus-visible, .entry-nav button:focus-visible { outline-color: #fff; }
+:root[data-theme="dark"] .entry-view { --entry-nav: #211a29; }
+:root[data-theme="dark"] .entry-hero { background: linear-gradient(135deg, #38204e, #643783 65%, #754184); }
+:root[data-theme="dark"] .entry-nav { background: var(--entry-nav); }

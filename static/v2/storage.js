@@ -318,6 +318,65 @@ export function createStorage(options = {}) {
     }
     return status;
   }
+  // Explicit, additive update: download and validate before acquiring the write
+  // lock, then compare and add under that lock so concurrent tabs serialize.
+  async function updateJapaneseDictionary({ onProgress = () => {}, baseURL = options.dictionaryBaseURL, signal } = {}) {
+    const db = await dict();
+    if (signal?.aborted) throw fail('ABORTED', 'Japanese dictionary update cancelled.');
+    let appRoot = new URL('.', globalThis.location.href);
+    if (appRoot.pathname.endsWith('/v2/')) appRoot = new URL('../', appRoot);
+    const root = new URL(baseURL || './goldfish/', baseURL ? globalThis.location.href : appRoot);
+    if (!root.pathname.endsWith('/')) root.pathname += '/';
+    let response = await fetch(new URL('jp.json.gz', root), { signal });
+    if (!baseURL && response.status === 404) {
+      await response.body?.cancel().catch(() => {});
+      response = await fetch(new URL('jp.json.gz', appRoot), { signal });
+    }
+    if (!response.ok) throw fail('DICTIONARY_FETCH', `Japanese dictionary download failed (${response.status}).`);
+    const records = [], ids = new Set();
+    for await (const record of dictionaryRecords(response)) {
+      if (typeof record.id !== 'string' || !/^jmdict:[1-9][0-9]*$/.test(record.id) ||
+          typeof record.word !== 'string' || !record.word || typeof record.furigana !== 'string' ||
+          typeof record.meaning !== 'string' || ids.has(record.id)) {
+        throw fail('INVALID_DICTIONARY', 'Invalid Japanese dictionary record or duplicate JMdict ID. No changes were made.');
+      }
+      ids.add(record.id); records.push(record);
+      if (records.length % 1000 === 0) onProgress({ phase: 'download', count: records.length });
+      if (signal?.aborted) throw fail('ABORTED', 'Japanese dictionary update cancelled.');
+    }
+    if (!records.length) throw fail('INVALID_DICTIONARY', 'Japanese dictionary is empty.');
+    if (signal?.aborted) throw fail('ABORTED', 'Japanese dictionary update cancelled.');
+    onProgress({ phase: 'comparing', count: records.length });
+    const tx = db.transaction('jp', 'readwrite'), done = completed(tx), store = tx.objectStore('jp');
+    const abort = () => { try { tx.abort(); } catch (_) {} };
+    signal?.addEventListener('abort', abort, { once: true });
+    let added = 0, existingIds = 0, equivalent = 0;
+    try {
+      if (signal?.aborted) throw fail('ABORTED', 'Japanese dictionary update cancelled.');
+      const existing = await request(store.getAll());
+      const keys = new Set(existing.map(record => record.id));
+      // Only legacy records are equivalence candidates. Distinct JMdict IDs can
+      // legitimately have identical display fields and must remain distinct.
+      const legacy = new Set(existing.filter(record =>
+        !(typeof record.id === 'string' && record.id.startsWith('jmdict:')) &&
+        typeof record.word === 'string' && typeof record.furigana === 'string' && typeof record.meaning === 'string'
+      ).map(record => JSON.stringify([record.word, record.furigana, record.meaning])));
+      for (const record of records) {
+        if (keys.has(record.id)) { existingIds++; continue; }
+        const signature = JSON.stringify([record.word, record.furigana, record.meaning]);
+        // One legacy row can represent at most one JMdict entry, even when
+        // multiple distinct entries happen to have identical display fields.
+        if (legacy.delete(signature)) { equivalent++; continue; }
+        store.add(record); added++;
+      }
+      await done;
+    } catch (error) {
+      abort(); await done.catch(() => {});
+      if (signal?.aborted) throw fail('ABORTED', 'Japanese dictionary update cancelled.');
+      throw error;
+    } finally { signal?.removeEventListener('abort', abort); }
+    return { added, existingIds, equivalent, total: records.length };
+  }
   async function loadLearningWithVersion() {
     const current = await readLocal();
     if (!Number.isSafeInteger(current.generation) || current.generation < 0) throw fail('INVALID_LEARNING', 'Invalid local learning generation.');
@@ -634,7 +693,7 @@ export function createStorage(options = {}) {
     learningPromise?.then(db => db.close()).catch(() => {});
     dictPromise = null; learningPromise = null;
   }
-  return { getEntries, getNotebook, save, unsave, isSaved, dictionaryStatus, installDictionaries,
+  return { getEntries, getNotebook, save, unsave, isSaved, dictionaryStatus, installDictionaries, updateJapaneseDictionary,
     loadLearning, loadLearningWithVersion, saveLearning, learningStatus, signIn, signOut, inspectLearning, backupLearning,
     listLearningBackups, previewLearningRestore, restoreLearning, abandonPendingLearningBackup, syncLearning, close };
 }

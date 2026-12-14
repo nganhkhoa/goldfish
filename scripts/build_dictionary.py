@@ -69,27 +69,35 @@ def japanese():
                 # The source uses both JLPT_1..JLPT_5 and JLPT_N1..JLPT_N5.
                 m = re.search(r"JLPT_(?:N)?([1-5])", tags)
                 if m: levels[row["expression"]] = int(m.group(1))
+    # Surface forms are not unique. JMdict's ent_seq identifies each entry
+    # independently of its spellings, readings, glosses, and source order.
+    # This changes the old surface-form IDs; consumers need a migration.
     records = []
+    seen_ids = set()
     for event, entry in ET.iterparse(RES / "JMdict", events=("end",)):
         if entry.tag != "entry": continue
-        seq = entry.findtext("ent_seq", "")
         words = [x.text for x in entry.findall("./k_ele/keb") if x.text]
         readings = [x.text for x in entry.findall("./r_ele/reb") if x.text]
         word = words[0] if words else (readings[0] if readings else "")
         if not word: entry.clear(); continue
-        # JMdict stores localized glosses with the XML namespace key
-        # ``{http://www.w3.org/XML/1998/namespace}lang``. Keep only the
-        # English glosses; the previous check missed the namespace and let
-        # Dutch, German, French, etc. leak into the Japanese database.
+        seq = (entry.findtext("ent_seq") or "").strip()
+        if not re.fullmatch(r"[1-9][0-9]*", seq):
+            raise ValueError(f"Invalid JMdict ent_seq for {word!r}: {seq!r}")
+        entry_id = f"jmdict:{seq}"
+        if entry_id in seen_ids:
+            raise ValueError(f"Duplicate JMdict ent_seq: {seq}")
+        seen_ids.add(entry_id)
+        # Only English glosses (unmarked glosses default to English in JMdict).
         english_glosses = []
         for gloss in entry.findall("./sense/gloss"):
             language = gloss.attrib.get("{http://www.w3.org/XML/1998/namespace}lang")
-            if gloss.text and (language is None or language == "eng"):
-                english_glosses.append(gloss.text.strip())
-        meaning = "; ".join(english_glosses)
-        records.append({"id": word, "word": word,
+            text = (gloss.text or "").strip()
+            if text and (language is None or language == "eng"):
+                english_glosses.append(text)
+        records.append({"id": entry_id, "word": word,
                         "furigana": readings[0] if readings else "",
-                        "alternatives": words[1:] + readings[1:], "meaning": meaning,
+                        "alternatives": words[1:] + readings[1:],
+                        "meaning": "; ".join(english_glosses),
                         "jlpt": levels.get(word, 0)})
         entry.clear()
     return records

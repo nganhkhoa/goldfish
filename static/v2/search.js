@@ -186,7 +186,7 @@ export async function mountSearch(container, api) {
       const variant = lang === 'cn' ? (entry.traditional !== entry.simplified ? entry.traditional : '') : lang === 'ko' ? entry.hanja : (Array.isArray(entry.alternatives) ? entry.alternatives.join('、') : entry.alternatives);
       const isSaved = saved.has(entry.id) ? saved.get(entry.id) : !!entry.isSaved;
       const disabled = isSaved || saving.has(entry.id) || entry.id == null;
-      return `<article class="search-result"><h2 lang="${langTag}">${escape(word)}</h2>${reading ? `<p class="search-reading"${lang === 'jp' ? ' lang="ja"' : ''}>${escape(reading)}</p>` : ''}${variant ? `<p class="search-variant" lang="${lang === 'cn' ? 'zh-Hant' : langTag}">${escape(variant)}</p>` : ''}${entry.meaning ? `<p class="search-meaning" lang="en">${escape(entry.meaning)}</p>` : ''}<button type="button" data-save="${offset}" ${disabled ? 'disabled' : ''} aria-label="${escape(isSaved ? `Saved ${word} to notebook` : `Save ${word} to notebook`)}">${isSaved ? 'Saved' : saving.has(entry.id) ? 'Saving…' : 'Save'}</button></article>`;
+      return `<article class="search-result"><h2 lang="${langTag}">${entry.id != null && typeof api.entryUrl === 'function' ? `<a data-route href="${escape(api.entryUrl(lang, entry.id))}">${escape(word)}</a>` : escape(word)}</h2>${reading ? `<p class="search-reading"${lang === 'jp' ? ' lang="ja"' : ''}>${escape(reading)}</p>` : ''}${variant ? `<p class="search-variant" lang="${lang === 'cn' ? 'zh-Hant' : langTag}">${escape(variant)}</p>` : ''}${entry.meaning ? `<p class="search-meaning" lang="en">${escape(entry.meaning)}</p>` : ''}<button type="button" data-save="${offset}" ${disabled ? 'disabled' : ''} aria-label="${escape(isSaved ? `Saved ${word} to notebook` : `Save ${word} to notebook`)}">${isSaved ? 'Saved' : saving.has(entry.id) ? 'Saving…' : 'Save'}</button></article>`;
     }).join('');
     const totalPages = Math.ceil(results.length / PAGE_SIZE);
     nav.innerHTML = totalPages > 1 ? `<button type="button" data-action="prev" ${page === 0 ? 'disabled' : ''}>Previous</button> <span>Page ${page + 1} of ${totalPages}</span> <button type="button" data-action="next" ${page + 1 >= totalPages ? 'disabled' : ''}>Next</button>` : '';
@@ -208,6 +208,7 @@ export async function mountSearch(container, api) {
     const raw = input.value;
     const includeEnglish = english.checked;
     submitted = raw.trim(); page = 0; results = [];
+    if (typeof api.setSearchQuery === 'function') api.setSearchQuery(submitted);
     list.innerHTML = ''; nav.innerHTML = '';
     let query;
     try { query = parseQuery(raw); } catch (error) { status.textContent = error.message; return; }
@@ -230,7 +231,7 @@ export async function mountSearch(container, api) {
     const button = event.target.closest('button');
     if (!button || !container.contains(button)) return;
     const action = button.dataset.action;
-    if (action === 'clear') { ++generation; input.value = ''; results = []; submitted = ''; page = 0; list.innerHTML = ''; nav.innerHTML = ''; status.textContent = ''; input.focus(); }
+    if (action === 'clear') { ++generation; input.value = ''; results = []; submitted = ''; if (typeof api.setSearchQuery === 'function') api.setSearchQuery(''); page = 0; list.innerHTML = ''; nav.innerHTML = ''; status.textContent = ''; input.focus(); }
     else if (action === 'prev' || action === 'next') { page += action === 'prev' ? -1 : 1; render(); }
     else if (button.dataset.save !== undefined) {
       const item = results[page * PAGE_SIZE + Number(button.dataset.save)];

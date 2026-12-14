@@ -18,6 +18,12 @@ npm test
 npx elm-land build
 ```
 
+## Publish to GitHub Pages
+
+The deployment is fixed to the project-site path `/goldfish/` (for this repository, `https://nganhkhoa.github.io/goldfish/`). In the repository's **Settings → Pages**, set the source to **GitHub Actions**. Push the intended changes to `main`, or run the **Deploy to Github Pages** workflow manually from the Actions tab. The workflow installs the locked dependencies, runs the tests, builds the app, adjusts the asset paths, and deploys the `dist` directory. Direct links to legacy Elm routes use the GitHub Pages 404 fallback. The preview is at `/goldfish/v2/index.html`.
+
+Make sure all required application files, including new files in `static/v2/`, are committed before deploying; GitHub Actions only builds committed files. Google Drive features additionally require the deployed origin to be authorized in the OAuth client configuration.
+
 ## 2.0 preview: what works
 
 - A shared Chinese/Japanese/Korean language selector, one-column dictionary results, search ranking, real match counts, 20-result pages, and bounded `*` / `?` wildcard searches. English meanings are opt-in.
@@ -27,7 +33,7 @@ npx elm-land build
 
 ## Known limitations
 
-This is an early preview, not the full design in [`idea2.0/`](idea2.0/README.md). In particular, image OCR and website import are not implemented; browser speech/translation availability and quality vary, and speech recognition is not pronunciation grading. Chinese reading answers currently require numbered pinyin rather than tone marks, and character-reading alignment is not inferred. Japanese alternate reading associations and dictionary IDs need a data migration; the existing generated Japanese dictionary has duplicate surface-form IDs, so some entries can be overwritten on installation. Korean dictionary entries do not provide validated pronunciation. Existing notebook schedules are not imported into the new learning system. Learning sessions are not resumed after interruption, and Drive backup is manual, not automatic multi-device sync.
+This is an early preview, not the full design in [`idea2.0/`](idea2.0/README.md). In particular, image OCR and website import are not implemented; browser speech/translation availability and quality vary, and speech recognition is not pronunciation grading. Chinese reading answers currently require numbered pinyin rather than tone marks, and character-reading alignment is not inferred. Japanese entries now use stable JMdict IDs so homographs are not overwritten on new installations. For an existing installation, open **Japanese dictionary update** in the 2.0 preview and select **Add missing Japanese entries**; it preserves existing entries and notebook/learning data. Exact matches to old entries retain their old IDs, while other entries receive JMdict IDs. This can leave duplicates where old records differ, and references are not automatically reconciled across installations with different IDs. Reading-to-sense associations within a JMdict entry are still flattened. Korean dictionary entries do not provide validated pronunciation. Existing notebook schedules are not imported into the new learning system. Learning sessions are not resumed after interruption, and Drive backup is manual, not automatic multi-device sync.
 
 The legacy notebook's existing whole-file sync has separate conflict/data-loss risks; do not assume that the new learning-snapshot safeguards also apply to it. Back up important data before testing. Browser/OS voice behavior, external speech services, model downloads, storage quotas and the existing Google Drive integration have distinct privacy and availability considerations.
 

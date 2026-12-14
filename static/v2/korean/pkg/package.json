@@ -1,0 +1,16 @@
+{
+  "name": "garu-wasm",
+  "type": "module",
+  "version": "0.15.4",
+  "license": "Apache-2.0",
+  "files": [
+    "garu_wasm_bg.wasm",
+    "garu_wasm.js",
+    "garu_wasm.d.ts"
+  ],
+  "main": "garu_wasm.js",
+  "types": "garu_wasm.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}

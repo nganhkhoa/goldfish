@@ -27,14 +27,15 @@ const waitForGoogle = () => new Promise((resolve) => {
 });
 
 export const onReady = async ({ app }) => {
-  // Resolve beside the deployed main stylesheet so GitHub Pages subpaths work.
-  document.addEventListener('click', (event) => {
-    const link = event.target.closest?.('.v2-app-link');
-    if (!link) return;
-    event.preventDefault();
-    const stylesheet = document.querySelector('link[href$="/main.css"]');
-    window.location.assign(new URL('v2/index.html', stylesheet?.href || window.location.origin + '/').href);
+  // Elm can recreate the link during navigation. Set its actual href so
+  // opening in a new tab and copying the link also work on GitHub Pages.
+  const stylesheet = document.querySelector('link[href$="/main.css"]');
+  const appRoot = new URL('.', stylesheet?.href || window.location.origin + '/');
+  const updatePreviewLink = () => document.querySelectorAll('.v2-app-link').forEach(link => {
+    link.href = new URL('v2/index.html', appRoot).href;
   });
+  updatePreviewLink();
+  new MutationObserver(updatePreviewLink).observe(document.body, { childList: true, subtree: true });
   if (!app.ports) return;
 
   const reportDbStatus = async () => {
@@ -149,9 +150,8 @@ export const onReady = async ({ app }) => {
   app.ports.requestCharacterIndex?.subscribe(async () => {
     try {
       if (!characterIndex) {
-        // GitHub Pages serves this app below /goldfish/, while local builds
-        // serve it at /. Resolve beside the current document in either case.
-        const response = await fetch(new URL('character-index.json', window.location.href).pathname);
+        // Resolve against the app root, not the current (possibly nested) route.
+        const response = await fetch(new URL('character-index.json', appRoot));
         if (!response.ok) throw new Error(`Character index request failed: ${response.status}`);
         characterIndex = await response.json();
       }
