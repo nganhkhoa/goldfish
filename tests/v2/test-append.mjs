@@ -13,7 +13,16 @@ globalThis.fetch=async(input,init={})=>{
  if(path==='/drive/v3/about') return Response.json({user:{permissionId:token}});
  if(path==='/drive/v3/files') return Response.json({files:files.filter(f=>!f.hidden).map(clean)});
  if(path==='/upload/drive/v3/files'){
-   const meta=JSON.parse(await init.body.get('metadata').text()), body=JSON.parse(await init.body.get('file').text());
+   assert.equal(url.searchParams.get('uploadType'),'multipart');
+   assert.equal(init.method,'POST');
+   const match=/^multipart\/related;\s*boundary=(.+)$/i.exec(init.body.type);
+   assert.ok(match, 'Drive upload must use multipart/related');
+   const boundary=match[1], text=await init.body.text();
+   const parts=text.split(`--${boundary}`);
+   assert.equal(parts.length,4); assert.equal(parts[0],''); assert.equal(parts[3],'--\r\n');
+   const parsePart=part=>{ const m=/^\r\nContent-Type: application\/json; charset=UTF-8\r\n\r\n([\s\S]*)\r\n$/i.exec(part); assert.ok(m); return JSON.parse(m[1]); };
+   const meta=parsePart(parts[1]), body=parsePart(parts[2]);
+   assert.deepEqual(meta.parents,['appDataFolder']);
    const f={id:'file'+(++number),name:meta.name,version:'1',createdTime:new Date(1700000000000+number*1000).toISOString(),modifiedTime:'2026-01-01T00:00:00Z',trashed:false,body,hidden}; files.push(f);
    if(onPost) await onPost();
    if(postFail) throw new Error('lost response');

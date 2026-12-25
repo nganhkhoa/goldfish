@@ -85,7 +85,10 @@ async function checkDictionaries() {
       statusLine.textContent = 'Starting download…';
       try {
         await store.installDictionaries({onProgress: p => { statusLine.textContent = `${p.language.toUpperCase()}: ${p.phase} ${p.count.toLocaleString()} entries`; }});
-        await checkDictionaries(); await render();
+        await checkDictionaries();
+        // Installation can finish while Learn has unsaved work; do not unmount it.
+        if (!cleanup?.canNavigate || cleanup.canNavigate()) await render();
+        else notice.textContent = 'Dictionaries installed. Reopen this view after saving your learning changes.';
       } catch (error) { statusLine.textContent = `Installation failed: ${error.message || error}. Existing data was not erased; retry when ready.`; buttons().forEach(button => { button.disabled = false; }); }
     };
     const updateButton = setup.querySelector('#update-japanese');
@@ -104,23 +107,26 @@ async function checkDictionaries() {
 function mountBackup(node) {
   node.innerHTML = `<section class="backup"><h1>Learning backup</h1><p>Learning progress stays in this browser until you choose to back it up. Sign in with Google to save separate snapshots in your Drive app data. This does not back up the notebook or reading text.</p><p><strong>Snapshots are not merged.</strong> Different devices may have different progress. Each backup creates a separate snapshot; Drive creation time does not prove which contains the most progress. Snapshots accumulate in Drive.</p><div class="actions"><button data-backup="signin">Sign in to Google</button><button data-backup="backup">Back up learning now</button><button data-backup="list">List backups</button><button data-backup="export">Export local learning</button><button data-backup="signout">Sign out</button></div><p class="backup-status" role="status" aria-live="polite"></p><div class="backup-list"></div><div class="backup-preview"></div><details><summary>Resolve an uncertain upload</summary><p>Only use this after checking the backup list. An abandoned upload may still appear later; no remote file is deleted.</p><button data-backup="abandon">Abandon pending upload</button></details></section>`;
   const status = node.querySelector('.backup-status'), list = node.querySelector('.backup-list'), preview = node.querySelector('.backup-preview');
-  let previewId = null;
+  let previewId = null, busy = false;
   node.addEventListener('click', async event => {
-    const button = event.target.closest('button[data-backup]'); if (!button) return;
-    button.disabled = true; status.textContent = 'Working…';
+    const button = event.target.closest('button[data-backup]'); if (!button || busy) return;
+    busy = true;
+    if (['preview', 'signin', 'signout'].includes(button.dataset.backup)) { previewId = null; preview.replaceChildren(); }
+    node.querySelectorAll('button[data-backup]').forEach(b => { b.disabled = true; });
+    status.textContent = 'Working…';
     try {
       switch (button.dataset.backup) {
         case 'signin': await store.signIn(); status.textContent = 'Signed in. Choose Back up learning now or list existing backups.'; break;
         case 'signout': store.signOut(); list.replaceChildren(); preview.replaceChildren(); status.textContent = 'Signed out of learning backup.'; break;
         case 'backup': { const result = await store.backupLearning(); status.textContent = `Backup: ${result.status}. Other snapshots: ${result.otherSnapshotCount ?? 0}. Snapshots are not merged.`; break; }
         case 'list': { const result = await store.listLearningBackups(); status.textContent = result.orderingNote; list.innerHTML = result.snapshots.length ? `<h2>Available snapshots</h2><ul>${result.snapshots.map(f => `<li>${esc(f.createdTime || 'Unknown date')} · ${esc(f.name)}${f.duplicateOperation ? ' · duplicate operation' : ''} <button data-backup="preview" data-id="${esc(f.id)}">Preview</button></li>`).join('')}</ul>` : '<p>No learning backups found.</p>'; break; }
-        case 'preview': { const p = await store.previewLearningRestore(button.dataset.id); previewId = p.previewId; const profiles = Object.keys(p.state?.v2Learning?.profiles || {}); preview.innerHTML = `<h2>Restore preview</h2><p>Snapshot ${esc(p.createdAt)}. Languages: ${esc(profiles.join(', ') || 'none')}. Restoring replaces this browser’s current learning progress; it does not merge progress or restore the notebook.</p><button data-backup="restore">Replace local learning with this snapshot</button>`; status.textContent = 'Preview loaded. Export local learning first if needed.'; break; }
-        case 'restore': if (previewId && confirm('Replace local learning progress with the selected snapshot? This cannot be undone. Export local learning first.')) { await store.restoreLearning(previewId,{confirm:true}); previewId = null; preview.replaceChildren(); status.textContent = 'Learning progress restored. Reopen Learn to see it.'; } else status.textContent = 'Restore cancelled.'; break;
+        case 'preview': { const p = await store.previewLearningRestore(button.dataset.id); previewId = p.previewId; const profiles = Object.keys(p.state?.v2Learning?.profiles || {}); preview.innerHTML = `<h2>Restore preview</h2><p>Snapshot ${esc(p.createdAt)}. Languages: ${esc(profiles.join(', ') || 'none')}. Restoring replaces this browser’s current learning progress; it does not merge progress or restore the notebook.</p><button data-backup="restore">Replace local learning with this snapshot</button>`; status.textContent = 'Preview loaded. Back up current learning to Drive first if you may need to restore it; local JSON export cannot currently be imported in the app.'; break; }
+        case 'restore': if (previewId && confirm('Replace local learning progress with the selected snapshot? This cannot be undone. Back up your current learning to Drive first if you may need to restore it; local JSON exports cannot currently be imported.')) { await store.restoreLearning(previewId,{confirm:true}); previewId = null; preview.replaceChildren(); status.textContent = 'Learning progress restored. Reopen Learn to see it.'; } else status.textContent = 'Restore cancelled.'; break;
         case 'abandon': if (confirm('Abandon this pending upload? It might still appear later in Drive.')) { await store.abandonPendingLearningBackup({confirm:true}); status.textContent = 'Pending operation cleared locally; inspect backups before retrying.'; } else status.textContent = 'Cancelled.'; break;
         case 'export': { const data = await store.loadLearning(); const url = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'})); const a=document.createElement('a'); a.href=url; a.download='goldfish-learning-local.json'; a.click(); setTimeout(()=>URL.revokeObjectURL(url),1000); status.textContent='Local learning exported. Keep the file private.'; break; }
       }
     } catch (error) { status.textContent = error.message || String(error); }
-    finally { button.disabled = false; }
+    finally { busy = false; node.querySelectorAll('button[data-backup]').forEach(b => { b.disabled = false; }); }
   });
 }
 document.addEventListener('click', event => {

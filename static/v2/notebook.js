@@ -23,7 +23,7 @@ function detail(parent, label, value, lang) {
 
 // The dictionary stores numbered pinyin; display tone marks without changing it.
 function pinyinNode(value) {
-  const result = node('p', null, 'notebook-reading pinyin');
+  const result = node('span', null, 'notebook-reading pinyin');
   const tones = { a:'āáǎà', e:'ēéěè', i:'īíǐì', o:'ōóǒò', u:'ūúǔù', ü:'ǖǘǚǜ' };
   const source = text(value), pattern = /([a-züv]+(?:[:][a-züv]*)?)([1-5])/gi;
   let last = 0, match;
@@ -61,11 +61,18 @@ export function mountNotebook(container, api) {
   const searchLabel = node('label', 'Search saved words '), search = node('input');
   search.type = 'search'; search.placeholder = 'Word, reading, meaning, ID, or tag'; search.maxLength = 256;
   const shuffle = node('button', 'Shuffle'); shuffle.type = 'button'; shuffle.disabled = true;
-  searchLabel.append(search); controls.append(searchLabel, shuffle);
+  const flipLabel = node('label', 'Flip cards '), flipMode = node('select');
+  for (const [value, label] of [['click', 'On click'], ['hover', 'On hover (or click)']]) {
+    const option = node('option', label); option.value = value; flipMode.append(option);
+  }
+  try { flipMode.value = localStorage.getItem('goldfish-notebook-flip-mode') === 'hover' ? 'hover' : 'click'; } catch (_) { flipMode.value = 'click'; }
+  flipLabel.append(flipMode);
+  searchLabel.append(search); controls.append(searchLabel, flipLabel, shuffle);
+  const help = node('p', 'Select a card to reveal its full meaning. In hover mode, move your pointer over a card; click or press Enter or Space also works.', 'notebook-help');
   const status = node('p', 'Loading notebook…', 'notebook-status'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   const list = node('div', null, 'notebook-list');
   const backToTop = node('button', '↑ Back to top', 'notebook-back-top'); backToTop.type = 'button'; backToTop.hidden = true;
-  section.append(heading, controls, status, list, backToTop); container.replaceChildren(section);
+  section.append(heading, controls, help, status, list, backToTop); container.replaceChildren(section);
   search.disabled = true;
   const pending = new Set();
   let confirmation = null, message = '';
@@ -81,18 +88,29 @@ export function mountNotebook(container, api) {
       const { lang, id, records, entry, dictionaryState, ambiguous } = item;
       const article = node('article', null, 'notebook-item');
       const word = entry && text(lang === 'cn' ? text(entry.simplified) || entry.traditional : entry.word);
-      const title = node('h2');
-      if (word && !ambiguous && typeof api.entryUrl === 'function' && validId(entry.id)) {
-        const link = node('a', word); link.href = api.entryUrl(lang, entry.id); link.setAttribute('data-route', '');
-        link.lang = lang === 'cn' ? (text(entry.simplified) ? 'zh-Hans' : 'zh-Hant') : lang === 'jp' ? 'ja' : 'ko';
-        title.append(link);
-      } else title.textContent = word || `Unavailable entry (${text(id) || 'invalid ID'})`;
-      article.append(title);
+      const title = word || `Unavailable entry (${text(id) || 'invalid ID'})`;
+      const card = node('button', null, 'notebook-flip'); card.type = 'button';
+      const front = node('span', null, 'notebook-front'), back = node('span', null, 'notebook-back');
+      const wordNode = node('span', title, 'notebook-word');
+      if (word) wordNode.lang = lang === 'cn' ? (text(entry.simplified) ? 'zh-Hans' : 'zh-Hant') : lang === 'jp' ? 'ja' : 'ko';
+      front.append(wordNode);
+      const reading = entry && text(lang === 'cn' ? entry.pinyin : lang === 'jp' ? entry.furigana : entry.pronunciation);
+      if (reading) front.append(lang === 'cn' ? pinyinNode(reading) : node('span', reading, 'notebook-reading'));
+      const meaning = text(entry?.meaning) || 'Meaning unavailable.';
+      back.append(node('span', meaning, 'notebook-meaning'));
+      card.append(front, back);
+      function setFlipped(flipped) {
+        front.hidden = flipped; back.hidden = !flipped;
+        card.setAttribute('aria-pressed', String(flipped));
+        card.setAttribute('aria-label', flipped ? `${title}: ${meaning}. Show word` : `${title}${reading ? `, ${reading}` : ''}. Show meaning`);
+      }
+      setFlipped(false);
+      card.addEventListener('click', () => setFlipped(back.hidden));
+      card.addEventListener('pointerenter', event => { if (flipMode.value === 'hover' && event.pointerType !== 'touch') setFlipped(true); });
+      card.addEventListener('pointerleave', event => { if (flipMode.value === 'hover' && event.pointerType !== 'touch') setFlipped(false); });
+      article.append(card);
       if (!LANGUAGES[lang]) article.append(node('p', 'Other / unknown language', 'notebook-warning'));
       if (entry) {
-        const reading = text(lang === 'cn' ? entry.pinyin : lang === 'jp' ? entry.furigana : entry.pronunciation);
-        if (reading) article.append(lang === 'cn' ? pinyinNode(reading) : node('p', reading, 'notebook-reading'));
-        if (text(entry.meaning)) article.append(node('p', text(entry.meaning), 'notebook-meaning'));
         if (ambiguous) article.append(node('p', 'Entry link unavailable: the dictionary has ambiguous IDs.', 'notebook-warning'));
       } else {
         article.append(node('p', dictionaryState === 'error' ? 'Dictionary could not be loaded. Reload to try again; this saved record is unchanged.' : dictionaryState === 'empty' ? 'Dictionary is not installed. This saved record is unchanged.' : !LANGUAGES[lang] ? 'This language is not supported by this view. The saved record is unchanged.' : 'Dictionary entry not found. It may belong to a different dictionary version; the saved record is unchanged.', 'notebook-warning'));
@@ -100,6 +118,10 @@ export function mountNotebook(container, api) {
       const disclosure = node('details', null, 'notebook-details');
       disclosure.open = confirmation === item;
       disclosure.append(node('summary', 'Details & removal'));
+      if (word && !ambiguous && typeof api.entryUrl === 'function' && validId(entry.id)) {
+        const link = node('a', 'Open dictionary entry'); link.href = api.entryUrl(lang, entry.id); link.setAttribute('data-route', '');
+        disclosure.append(link);
+      }
       if (!LANGUAGES[lang]) detail(disclosure, 'Saved record language', text(records[0]?.language) || 'unspecified');
       if (!entry) detail(disclosure, 'Entry ID', id);
       if (entry) {
@@ -158,6 +180,10 @@ export function mountNotebook(container, api) {
     results = matched; render();
   }
   const filterChanged = () => { confirmation = null; message = ''; void applyFilter(); };
+  flipMode.addEventListener('change', () => {
+    try { localStorage.setItem('goldfish-notebook-flip-mode', flipMode.value); } catch (_) { /* Preference is optional. */ }
+    render();
+  });
   search.addEventListener('input', filterChanged);
   shuffle.addEventListener('click', () => {
     if (pending.size) return;

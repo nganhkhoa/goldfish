@@ -621,10 +621,17 @@ export function createStorage(options = {}) {
       // Never retry the same operation blindly: Drive permits duplicate names.
       throw fail('BACKUP_UNCERTAIN', 'A previous upload may still appear. Wait and retry; if it does not, explicitly abandon the pending operation before making a new snapshot.');
     }
-    const form = new FormData();
-    form.append('metadata', new Blob([JSON.stringify({ name, parents: ['appDataFolder'] })], { type: 'application/json' }));
-    form.append('file', new Blob([JSON.stringify(pending.envelope)], { type: 'application/json' }));
-    const response = await driveFetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,version,createdTime,modifiedTime,trashed', { method: 'POST', body: form });
+    // Drive multipart uploads use multipart/related, not FormData's multipart/form-data.
+    const metadataJson = JSON.stringify({ name, parents: ['appDataFolder'] });
+    const envelopeJson = JSON.stringify(pending.envelope);
+    let boundary;
+    do { boundary = `goldfish_${uuid()}`; } while (metadataJson.includes(boundary) || envelopeJson.includes(boundary));
+    const body = new Blob([
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n`, metadataJson,
+      `\r\n--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n`, envelopeJson,
+      `\r\n--${boundary}--\r\n`
+    ], { type: `multipart/related; boundary=${boundary}` });
+    const response = await driveFetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,version,createdTime,modifiedTime,trashed', { method: 'POST', body });
     const created = await response.json();
     if (!validFile(created) || created.name !== name) throw fail('BACKUP_UNCONFIRMED', 'Drive did not confirm the snapshot; inspect the snapshot list before retrying.');
     const checked = await listBackupsInternal();
