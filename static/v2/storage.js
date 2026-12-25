@@ -129,14 +129,35 @@ function validateJson(value) {
   if (encoder.encode(json).length > MAX_JSON_BYTES) throw fail('INVALID_LEARNING', 'Learning data exceeds the 10 MiB limit.');
   return JSON.parse(json);
 }
+function validateNotebook(value) {
+  if (!Array.isArray(value)) throw fail('INVALID_BACKUP', 'Notebook must be an array.');
+  const records = validateJson({ records: value }).records, ids = new Set(), pairs = new Set();
+  for (const record of records) {
+    if (!record || typeof record !== 'object' || Array.isArray(record) ||
+        !((typeof record.id === 'string' && record.id.length > 0) || (typeof record.id === 'number' && Number.isFinite(record.id))) ||
+        !['cn', 'jp', 'ja', 'ko', 'kr'].includes(record.language) ||
+        !((typeof record.word_id === 'string' && record.word_id.length > 0) || (typeof record.word_id === 'number' && Number.isFinite(record.word_id)))) {
+      throw fail('INVALID_BACKUP', 'Invalid notebook record.');
+    }
+    const id = JSON.stringify(record.id), pair = JSON.stringify([record.language, record.word_id]);
+    if (ids.has(id) || pairs.has(pair)) throw fail('INVALID_BACKUP', 'Duplicate notebook key.');
+    ids.add(id); pairs.add(pair);
+  }
+  return records;
+}
 function validateEnvelope(payload) {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload) || payload.schemaVersion !== 1 ||
+  const keys = payload && typeof payload === 'object' && !Array.isArray(payload) ? Object.keys(payload).sort().join(',') : '';
+  const legacy = keys === 'createdAt,schemaVersion,snapshotId,state';
+  const withNotebook = keys === 'createdAt,notebook,schemaVersion,snapshotId,state';
+  if ((!legacy && !withNotebook) || payload.schemaVersion !== 1 ||
       typeof payload.snapshotId !== 'string' || !/^[a-zA-Z0-9-]{16,80}$/.test(payload.snapshotId) ||
-      typeof payload.createdAt !== 'string' || !Number.isFinite(Date.parse(payload.createdAt)) ||
-      Object.keys(payload).sort().join(',') !== 'createdAt,schemaVersion,snapshotId,state') {
+      typeof payload.createdAt !== 'string' || !Number.isFinite(Date.parse(payload.createdAt))) {
     throw fail('INVALID_BACKUP', 'Unsupported or malformed learning backup.');
   }
-  return { schemaVersion: 1, snapshotId: payload.snapshotId, createdAt: payload.createdAt, state: validateJson(payload.state) };
+  const result = { schemaVersion: 1, snapshotId: payload.snapshotId, createdAt: payload.createdAt, state: validateJson(payload.state) };
+  if (withNotebook) result.notebook = validateNotebook(payload.notebook);
+  if (encoder.encode(JSON.stringify(result)).length > MAX_JSON_BYTES) throw fail('INVALID_BACKUP', 'Learning backup is too large.');
+  return result;
 }
 function uuid() {
   if (!globalThis.crypto?.randomUUID) throw fail('UNSUPPORTED', 'Secure random UUIDs are required.');
@@ -235,6 +256,31 @@ export function createStorage(options = {}) {
   async function getNotebook() {
     const db = await dict(), tx = db.transaction('note', 'readonly'), done = completed(tx);
     const result = await request(tx.objectStore('note').getAll()); await done; return result;
+  }
+  // Keep the note transaction alive across the other database's transaction.
+  // IndexedDB cannot atomically commit across databases, but this serializes
+  // notebook writers while we capture or check the learning generation.
+  async function withNotebookLock(mode, fn) {
+    const db = await dict(), tx = db.transaction('note', mode), done = completed(tx), store = tx.objectStore('note');
+    let keepAlive = true;
+    function pulse() {
+      if (!keepAlive) return;
+      const req = store.get('__goldfish_transaction_keepalive__');
+      req.onsuccess = () => pulse();
+      req.onerror = () => { keepAlive = false; };
+    }
+    pulse();
+    try {
+      const result = await fn(store);
+      keepAlive = false;
+      await done;
+      return result;
+    } catch (error) {
+      keepAlive = false;
+      try { tx.abort(); } catch (_) {}
+      await done.catch(() => {});
+      throw error;
+    }
   }
   async function isSaved(lang, id) {
     lang = language(lang); id = wordKey(id);
@@ -538,23 +584,23 @@ export function createStorage(options = {}) {
     return (current.pendingBackups || []).find(item => item.accountId === accountId) || null;
   }
   async function learningStatus() {
-    const local = await readLocal();
+    const local = await readLocal(), notebook = await getNotebook();
     const signedIn = Boolean(auth && Date.now() < auth.expiresAt - 5000);
     const known = signedIn && local.known?.accountId === auth.accountId ? local.known : null;
     const pending = signedIn ? accountPending(local, auth.accountId) : null;
-    return { hasLocalData: local.generation > 0, generation: local.generation, signedIn,
-      dirty: !known || known.generation !== local.generation,
+    return { hasLocalData: local.generation > 0 || notebook.length > 0, generation: local.generation, signedIn,
+      dirty: !known || known.generation !== local.generation || known.notebook !== JSON.stringify(notebook),
       lastBackupAt: known?.at || null, pendingBackup: Boolean(pending), pendingOutcomeUnknown: Boolean(pending?.attempted) };
   }
   async function inspectLearning() {
-    const session = requireAuth(), local = await readLocal(), files = await listBackupsInternal(), counts = duplicateCounts(files);
+    const session = requireAuth(), local = await readLocal(), notebook = await getNotebook(), files = await listBackupsInternal(), counts = duplicateCounts(files);
     if (session !== requireAuth()) throw fail('AUTH_CHANGED', 'Google account changed; retry.');
     const known = local.known?.accountId === session.accountId ? local.known : null;
     const knownFile = known && files.find(file => file.id === known.id && file.version === known.version);
     const pending = accountPending(local, session.accountId);
     const status = pending ? 'backup-pending' : !files.length ? (known ? 'remote-missing' : 'no-remote') :
-      !knownFile ? 'snapshots-available' : known.generation === local.generation ? 'up-to-date' : 'local-changed';
-    return { status, localGeneration: local.generation, localDirty: !known || known.generation !== local.generation,
+      !knownFile ? 'snapshots-available' : known.generation === local.generation && known.notebook === JSON.stringify(notebook) ? 'up-to-date' : 'local-changed';
+    return { status, localGeneration: local.generation, localDirty: !known || known.generation !== local.generation || known.notebook !== JSON.stringify(notebook),
       knownFileId: knownFile?.id || null, pendingSnapshotId: pending?.snapshotId || null,
       otherSnapshotCount: files.filter(file => file.id !== knownFile?.id).length,
       duplicateOperationCount: [...counts.values()].filter(count => count > 1).length,
@@ -562,20 +608,24 @@ export function createStorage(options = {}) {
       orderingNote: 'Other snapshots may contain different progress; Drive creation time is only a display order, not proof of newer progress. Nothing is merged.' };
   }
   async function getOrCreatePending(session) {
+    return withNotebookLock('readonly', async noteStore => {
+    const notebook = validateNotebook(await request(noteStore.getAll()));
     const db = await learning(), tx = db.transaction(LEARNING_STORE, 'readwrite'), done = completed(tx), store = tx.objectStore(LEARNING_STORE);
-    const current = await request(store.get('learning'));
+    const current = await request(store.get('learning')) || { state: {}, generation: 0, known: null };
     if (auth !== session || Date.now() >= session.expiresAt - 5000) { tx.abort(); await done.catch(() => {}); throw fail('AUTH_CHANGED', 'Google account changed; retry.'); }
-    if (!current || !Number.isSafeInteger(current.generation) || current.generation < 1) { tx.abort(); await done.catch(() => {}); throw fail('NO_LOCAL_DATA', 'Save learning data locally before creating a backup.'); }
+    if (!Number.isSafeInteger(current.generation) || current.generation < 0) { tx.abort(); await done.catch(() => {}); throw fail('INVALID_LEARNING', 'Invalid local learning generation.'); }
     let pending = accountPending(current, session.accountId);
+    if (!current.generation && !notebook.length && !pending) { tx.abort(); await done.catch(() => {}); throw fail('NO_LOCAL_DATA', 'Save learning data or notebook entries before creating a backup.'); }
     if (!pending) {
       if ((current.pendingBackups || []).length >= 8) { tx.abort(); await done.catch(() => {}); throw fail('TOO_MANY_PENDING', 'Resolve pending backups for other accounts before creating more.'); }
-      const envelope = validateEnvelope({ schemaVersion: 1, snapshotId: uuid(), createdAt: new Date().toISOString(), state: current.state });
+      const envelope = validateEnvelope({ schemaVersion: 1, snapshotId: uuid(), createdAt: new Date().toISOString(), state: current.state, notebook });
       pending = { accountId: session.accountId, snapshotId: envelope.snapshotId, envelope, generation: current.generation, attempted: false };
       current.pendingBackups = [...(current.pendingBackups || []), pending];
       store.put(current, 'learning');
     }
     await done;
     return pending;
+    });
   }
   async function claimPending(session, id) {
     const db = await learning(), tx = db.transaction(LEARNING_STORE, 'readwrite'), done = completed(tx), store = tx.objectStore(LEARNING_STORE);
@@ -596,19 +646,23 @@ export function createStorage(options = {}) {
       throw fail('BACKUP_UNCONFIRMED', 'Snapshot may exist, but the pending operation changed. Inspect the snapshot list.');
     }
     current.pendingBackups = current.pendingBackups.filter(item => item.accountId !== session.accountId);
-    current.known = { id: file.id, version: file.version, accountId: session.accountId, generation: pending.generation, at: new Date().toISOString() };
+    current.known = { id: file.id, version: file.version, accountId: session.accountId, generation: pending.generation, notebook: pending.envelope.notebook === undefined ? null : JSON.stringify(pending.envelope.notebook), at: new Date().toISOString() };
     store.put(current, 'learning'); await done;
-    return { status: current.generation === pending.generation ? 'backed-up' : 'backed-up-local-changed',
+    const notebookNow = await getNotebook();
+    return { status: current.generation === pending.generation && current.known.notebook === JSON.stringify(notebookNow) ? 'backed-up' : 'backed-up-local-changed',
       generation: pending.generation, fileId: file.id, snapshotId: pending.snapshotId,
       otherSnapshotCount: files.filter(item => item.id !== file.id).length,
       duplicateOperationCount: [...duplicateCounts(files).values()].filter(count => count > 1).length };
   }
   async function backupLearning() {
-    const session = requireAuth(), files = await listBackupsInternal(), before = await readLocal();
+    const session = requireAuth(), files = await listBackupsInternal();
+    const { before, notebook } = await withNotebookLock('readonly', async store => ({
+      notebook: await request(store.getAll()), before: await readLocal()
+    }));
     if (session !== requireAuth()) throw fail('AUTH_CHANGED', 'Google account changed; retry.');
-    if (!before.generation) throw fail('NO_LOCAL_DATA', 'Save learning data locally before creating a backup.');
+    if (!before.generation && !notebook.length && !accountPending(before, session.accountId)) throw fail('NO_LOCAL_DATA', 'Save learning data or notebook entries before creating a backup.');
     const known = before.known?.accountId === session.accountId ? before.known : null;
-    if (!accountPending(before, session.accountId) && known?.generation === before.generation &&
+    if (!accountPending(before, session.accountId) && known?.generation === before.generation && known.notebook === JSON.stringify(notebook) &&
         files.some(file => file.id === known.id && file.version === known.version)) return { status: 'up-to-date', generation: before.generation, fileId: known.id,
           otherSnapshotCount: files.filter(file => file.id !== known.id).length,
           duplicateOperationCount: [...duplicateCounts(files).values()].filter(count => count > 1).length };
@@ -651,7 +705,7 @@ export function createStorage(options = {}) {
     return { status: pending ? 'abandoned-locally' : 'no-pending', snapshotId: pending?.snapshotId || null };
   }
   async function previewLearningRestore(fileId) {
-    const session = requireAuth(), local = await readLocal(), files = await listBackupsInternal();
+    const session = requireAuth(), local = await readLocal(), notebook = await getNotebook(), files = await listBackupsInternal();
     if (!files.length) throw fail('NO_REMOTE', 'No learning snapshot exists in this Google account.');
     if (fileId === undefined && files.length !== 1) throw fail('SELECT_SNAPSHOT', 'Multiple snapshots exist. List them and select a file ID to preview; none has been applied.');
     const file = fileId === undefined ? files[0] : files.find(item => item.id === fileId);
@@ -659,10 +713,11 @@ export function createStorage(options = {}) {
     const envelope = await remoteContent(file);
     if (session !== requireAuth()) throw fail('AUTH_CHANGED', 'Google account changed; retry preview.');
     const id = uuid(); previews.clear();
-    previews.set(id, { accountId: session.accountId, file, envelope, generation: local.generation });
+    previews.set(id, { accountId: session.accountId, file, envelope, generation: local.generation, notebook: JSON.stringify(notebook) });
     const counts = duplicateCounts(files);
     return { previewId: id, file: publicFile(file, counts), state: validateJson(envelope.state), snapshotId: envelope.snapshotId,
-      createdAt: envelope.createdAt, localGeneration: local.generation, remoteVersion: file.version };
+      createdAt: envelope.createdAt, localGeneration: local.generation, remoteVersion: file.version,
+      notebookIncluded: envelope.notebook !== undefined, notebook: envelope.notebook === undefined ? null : validateNotebook(envelope.notebook) };
   }
   async function restoreLearning(previewId, { confirm = false } = {}) {
     if (confirm !== true) throw fail('CONFIRM_REQUIRED', 'Restoring replaces local learning state; explicitly confirm after previewing and exporting it.');
@@ -673,18 +728,42 @@ export function createStorage(options = {}) {
     const checked = await metadata(file.id);
     if (!sameRevision(file, checked)) throw fail('REMOTE_CHANGED', 'Selected snapshot changed since preview; preview again.');
     if (session !== requireAuth()) throw fail('AUTH_CHANGED', 'Google account changed; retry preview.');
-    const db = await learning(), tx = db.transaction(LEARNING_STORE, 'readwrite'), done = completed(tx), store = tx.objectStore(LEARNING_STORE);
-    const current = await request(store.get('learning')) || { generation: 0 };
-    if (auth !== session || Date.now() >= session.expiresAt - 5000) { tx.abort(); await done.catch(() => {}); throw fail('AUTH_CHANGED', 'Google account changed; retry preview.'); }
-    if (current.generation !== preview.generation || !Number.isSafeInteger(current.generation) || current.generation >= Number.MAX_SAFE_INTEGER) {
-      tx.abort(); await done.catch(() => {}); throw fail('LOCAL_CHANGED', 'Local learning changed since preview; preview again.');
+    const includesNotebook = preview.envelope.notebook !== undefined;
+    let learningCommitted = false;
+    try {
+      const generation = await withNotebookLock(includesNotebook ? 'readwrite' : 'readonly', async noteStore => {
+        const notebook = await request(noteStore.getAll());
+        if (includesNotebook && JSON.stringify(notebook) !== preview.notebook) throw fail('LOCAL_CHANGED', 'Local notebook changed since preview; preview again.');
+        const db = await learning(), tx = db.transaction(LEARNING_STORE, 'readwrite'), done = completed(tx), store = tx.objectStore(LEARNING_STORE);
+        const current = await request(store.get('learning')) || { generation: 0 };
+        if (auth !== session || Date.now() >= session.expiresAt - 5000) { tx.abort(); await done.catch(() => {}); throw fail('AUTH_CHANGED', 'Google account changed; retry preview.'); }
+        if (current.generation !== preview.generation || !Number.isSafeInteger(current.generation) || current.generation >= Number.MAX_SAFE_INTEGER) {
+          tx.abort(); await done.catch(() => {}); throw fail('LOCAL_CHANGED', 'Local learning changed since preview; preview again.');
+        }
+        const generation = current.generation + 1;
+        store.put({ ...current, state: validateJson(preview.envelope.state), generation,
+          known: { id: file.id, version: file.version, accountId: session.accountId, generation,
+            notebook: includesNotebook ? JSON.stringify(preview.envelope.notebook) : null, at: new Date().toISOString() } }, 'learning');
+        await done; learningCommitted = true;
+        if (includesNotebook) {
+          noteStore.clear();
+          for (const record of preview.envelope.notebook) noteStore.add(record);
+        }
+        return generation;
+      });
+      previews.delete(previewId);
+      if (includesNotebook) localModified();
+      return { status: 'restored', generation, fileId: file.id, notebookRestored: includesNotebook };
+    } catch (error) {
+      if (learningCommitted) {
+        previews.delete(previewId);
+        if (error.code === 'LOCAL_STORAGE') throw error;
+        throw fail('PARTIAL_RESTORE', 'Learning was restored but the notebook transaction failed. Notebook was not changed; preview again before retrying.');
+      }
+      throw error;
     }
-    const generation = current.generation + 1;
-    store.put({ ...current, state: validateJson(preview.envelope.state), generation,
-      known: { id: file.id, version: file.version, accountId: session.accountId, generation, at: new Date().toISOString() } }, 'learning');
-    await done; previews.delete(previewId);
-    return { status: 'restored', generation, fileId: file.id };
   }
+
   async function syncLearning({ action, previewId, fileId, confirm } = {}) {
     if (action === 'inspect') return inspectLearning();
     if (action === 'list') return listLearningBackups();
