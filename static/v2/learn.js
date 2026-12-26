@@ -13,7 +13,32 @@ const LEVELS = { cn: [1, 2, 3, 4, 5, 6, 7], jp: [5, 4, 3, 2, 1], ko: [1, 2] };
 const levelName = (lang, level) => lang === 'cn' ? (level === 7 ? 'HSK 7–9' : `HSK ${level}`) : lang === 'jp' ? `JLPT N${level}` : `Source band ${level} (${level === 1 ? 'A' : 'B'})`;
 const form = (lang, e) => String((lang === 'cn' ? e.simplified : e.word) || '').trim();
 const reading = (lang, e) => String((lang === 'cn' ? e.pinyin : lang === 'jp' ? e.furigana : '') || '').trim();
-const levelOf = (lang, e) => Number(e[lang === 'cn' ? 'hsk' : lang === 'jp' ? 'jlpt' : 'topik']) || 0;
+const levelOf = (lang, e, corrections = {}) => {
+  const stored = Number(e[lang === 'cn' ? 'hsk' : lang === 'jp' ? 'jlpt' : 'topik']) || 0;
+  const has = (map, key) => map && Object.hasOwn(map, key);
+  const word = form(lang, e), id = String(e.id);
+  if (lang === 'jp') {
+    // Never introduce an untagged item based on a possible alias or homophone.
+    if (!stored) return 0;
+    const expression = corrections.japaneseLevelExpressionOverrides;
+    const entries = corrections.japaneseLevelEntryOverrides;
+    const words = corrections.japaneseLevelWordOverrides;
+    // Stable JMdict IDs can distinguish entries; older IDs use a deliberately
+    // broader spelling fallback and may conservatively exclude valid entries.
+    const alias = id.startsWith('jmdict:') ? (has(entries, id) ? entries[id] : 0) : (has(words, word) ? words[word] : 0);
+    return Math.max(stored, has(expression, word) ? expression[word] : 0, alias);
+  }
+  if (lang === 'cn') {
+    const entries = corrections.chineseLevelEntryOverrides, words = corrections.chineseLevelWordOverrides;
+    if (has(entries, id)) return entries[id];
+    if (has(words, word)) return words[word];
+  } else if (lang === 'ko') {
+    const words = corrections.koreanLevelWordOverrides;
+    const key = word.replace(/\p{Decimal_Number}+$/u, '');
+    if (has(words, key)) return words[key];
+  }
+  return stored;
+};
 const isCharacter = (lang, e) => lang !== 'ko' && Array.from(form(lang, e)).length === 1 && HAN.test(form(lang, e));
 const scheduleKey = (kind, id, prompt) => JSON.stringify([kind, String(id), prompt]);
 const norm = value => String(value || '').normalize('NFKC').trim().toLocaleLowerCase().replace(/\s+/g, ' ');
@@ -177,11 +202,11 @@ export async function mountLearn(container, api) {
     const chars = Array.from(form(lang, e)).filter(c => HAN.test(c));
     if (!chars.length || lang === 'ko') return [];
     const target = chars[0];
-    return items.filter(x => String(x.id) !== String(e.id) && Array.from(form(lang, x)).length > 1 && form(lang, x).includes(target)).slice(0, 4);
+    return items.filter(x => String(x.id) !== String(e.id) && levelOf(lang, x, api.levelCorrections) === Number(profile.level) && Array.from(form(lang, x)).length > 1 && form(lang, x).includes(target)).slice(0, 4);
   };
   const relatedHtml = e => {
     const words = related(e);
-    return words.length ? `<p>Related dictionary words containing ${esc(Array.from(form(lang, e)).find(c => HAN.test(c)))} (whole-word readings; not character-reading alignments):</p><ul>${words.map(w => `<li><strong>${esc(form(lang, w))}</strong> ${esc(reading(lang, w))} — ${esc(w.meaning)}</li>`).join('')}</ul>` : '<p>Related words unavailable.</p>';
+    return words.length ? `<p>Related dictionary words at the selected level containing ${esc(Array.from(form(lang, e)).find(c => HAN.test(c)))} (whole-word readings; not character-reading alignments):</p><ul>${words.map(w => `<li><strong>${esc(form(lang, w))}</strong> ${esc(reading(lang, w))} — ${esc(w.meaning)}</li>`).join('')}</ul>` : '<p>Related words unavailable.</p>';
   };
   function header(title) {
     const warning = conflict
@@ -193,12 +218,12 @@ export async function mountLearn(container, api) {
     const due = dueItems();
     const next = availableSchedules().map(([, s]) => Number(s.due)).filter(n => Number.isFinite(n) && n > Date.now()).sort((a, b) => a - b)[0];
     const chars = Object.keys(profile.exposures).length;
-    return `${header('Learning')}<p>Starting at <strong>${esc(levelName(lang, profile.level))}</strong> · ${esc(SOURCE[lang])}. Earlier levels are assumed familiar, not mastered.</p>
+    return `${header('Learning')}<p>Starting at <strong>${esc(levelName(lang, profile.level))}</strong> · ${esc(SOURCE[lang])}. Earlier levels are assumed familiar, not mastered. Reviews may include other levels.</p>
       <p>${due.length} prompt${due.length === 1 ? '' : 's'} due${next ? ` · next future review ${esc(dateText(next))}` : ''}. ${chars} ${lang === 'ko' ? 'Hangul blocks' : 'characters'} encountered in studied words; exposure is not mastery.</p>
       <p><button type="button" data-action="start-words">Learn words (up to 5)</button> ${lang !== 'ko' ? '<button type="button" data-action="start-characters">Learn characters (up to 5)</button>' : ''} <button type="button" data-action="start-reviews" ${due.length ? '' : 'disabled'}>Review due (up to 20 prompts)</button></p>
       <p><button type="button" data-action="study-notebook">Learning list (${studiedWords().length})</button> <small>Separate from saved dictionary entries.</small></p>
       <details><summary>Change starting level</summary><form data-form="level"><label>Learn this level <select name="level">${levelSelect(profile.level)}</select></label> <button>Save level</button></form><p>Changing this preference keeps your existing progress; it does not mark other levels mastered.</p></details>
-      <details><summary>Limitations and privacy</summary><p>Progress is stored locally through this app. Saving a dictionary entry is separate from learning it. No previous notebook schedules are imported or changed. The simple schedule is independent for meaning and reading; answers and schedules are not a proficiency assessment.</p><p>Levels are dictionary word tags, not verified character curricula; untagged entries are not automatically beginner material. Single-character lessons use only tagged standalone entries, which may have multiple readings or senses. Examples are dictionary words, not sentences; their full readings are not split into character readings.</p><p>${lang === 'ko' ? 'Korean pronunciation and character lessons are unavailable: Hangul-block exposure does not imply a block meaning, and Hanja mappings are not inferred.' : lang === 'cn' ? 'Reading checks accept the source’s numbered pinyin, with spaces optional; tone marks are not converted. Dictionary readings may not cover all variants.' : 'Reading checks use the displayed whole-entry kana only; alternative readings and form restrictions are not reliably aligned in this dataset.'} Meaning checks match exact dictionary fragments separated by semicolons or slashes; use the override for other valid answers.</p></details>
+      <details><summary>Limitations and privacy</summary><p>Progress is stored locally through this app. Saving a dictionary entry is separate from learning it. No previous notebook schedules are imported or changed. The simple schedule is independent for meaning and reading; answers and schedules are not a proficiency assessment.</p><p>${lang === 'jp' ? 'Conflicting tags and possible alternate forms use the most beginner band; homophones may be excluded unnecessarily. ' : lang === 'cn' ? 'Conflicting source tags use the earliest band. ' : 'Conflicting A/B tags use band A. '}These surface-form associations cannot reliably distinguish homographs or senses and may contain errors. Levels are dictionary word tags, not verified character curricula; untagged entries are not automatically beginner material. Single-character lessons use only tagged standalone entries, which may have multiple readings or senses. Examples are dictionary words, not sentences; their full readings are not split into character readings.</p><p>${lang === 'ko' ? 'Korean pronunciation and character lessons are unavailable: Hangul-block exposure does not imply a block meaning, and Hanja mappings are not inferred.' : lang === 'cn' ? 'Reading checks accept the source’s numbered pinyin, with spaces optional; tone marks are not converted. Dictionary readings may not cover all variants.' : 'Reading checks use the displayed whole-entry kana only; alternative readings and form restrictions are not reliably aligned in this dataset.'} Meaning checks match exact dictionary fragments separated by semicolons or slashes; use the override for other valid answers.</p></details>
       ${typeof api.syncLearning === 'function' ? '<p><button type="button" data-action="sync">Sync learning now</button> <small>Optional; sync destination and conflict handling are provided by the app.</small></p>' : ''}</section>`;
   }
   function studyNotebook() {
@@ -238,14 +263,14 @@ export async function mountLearn(container, api) {
     if (at < 1) return null;
     const prior = LEVELS[lang].slice(0, at).reverse();
     for (const level of prior) {
-      const found = items.find(e => levelOf(lang, e) === level && !profile.schedules[scheduleKey('word', e.id, 'meaning')] && (!profile.probes[String(e.id)] || Date.now() - profile.probes[String(e.id)].at >= 30 * DAY));
+      const found = items.find(e => levelOf(lang, e, api.levelCorrections) === level && !profile.schedules[scheduleKey('word', e.id, 'meaning')] && (!profile.probes[String(e.id)] || Date.now() - profile.probes[String(e.id)].at >= 30 * DAY));
       if (found) return found;
     }
     return null;
   }
   function end() {
     const candidate = null;
-    return `${header('Session complete')}<p>${session ? `${session.completed} lesson${session.completed === 1 ? '' : 's'} completed; ${session.answered} review prompt${session.answered === 1 ? '' : 's'} recorded.` : ''}</p>${candidate ? `<p>An optional one-question earlier-level sample is available (${esc(levelName(lang, levelOf(lang, candidate)))}). It will not change your schedule.</p><button type="button" data-action="probe">Try sample</button> <button type="button" data-action="dismiss-probe">Not now</button>` : ''}<p><button type="button" data-action="home">Back to Learning</button></p></section>`;
+    return `${header('Session complete')}<p>${session ? `${session.completed} lesson${session.completed === 1 ? '' : 's'} completed; ${session.answered} review prompt${session.answered === 1 ? '' : 's'} recorded.` : ''}</p>${candidate ? `<p>An optional one-question earlier-level sample is available (${esc(levelName(lang, levelOf(lang, candidate, api.levelCorrections)))}). It will not change your schedule.</p><button type="button" data-action="probe">Try sample</button> <button type="button" data-action="dismiss-probe">Not now</button>` : ''}<p><button type="button" data-action="home">Back to Learning</button></p></section>`;
   }
   function render() {
     if (controller.signal.aborted) return;
@@ -265,7 +290,7 @@ export async function mountLearn(container, api) {
       // partially recorded older lessons belong in review, not fresh lessons.
       const learned = new Set(Object.values(profile.schedules).filter(s => s && s.kind === kind && s.id != null).map(s => String(s.id)));
       const skipped = new Set(profile.skippedLessons?.[kind] || []);
-      const queue = items.filter(e => levelOf(lang, e) === Number(profile.level) && (kind !== 'character' || isCharacter(lang, e)) && !learned.has(String(e.id)) && !skipped.has(String(e.id)))
+      const queue = items.filter(e => levelOf(lang, e, api.levelCorrections) === Number(profile.level) && (kind !== 'character' || isCharacter(lang, e)) && !learned.has(String(e.id)) && !skipped.has(String(e.id)))
         .slice(0, 5).map(e => ({ id: String(e.id), kind, prompts: promptTypes(e), promptIndex: 0, phase: 'lesson', allAnswered: true }));
       session = { mode, queue, index: 0, completed: 0, answered: 0 };
       if (!queue.length) notice = 'No new tagged entries found at this level for this mode. Learned, skipped, and untagged entries are not included.';

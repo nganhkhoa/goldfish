@@ -90,3 +90,67 @@ console.log('Learn: fresh lesson selection, persistent skips and existing schedu
   assert.deepEqual(state.v2Learning.profiles.cn.schedules,{});
   cleanup();
 }
+
+// Source conflicts must be corrected for already-installed dictionaries too,
+// without rewriting their records or deleting schedules from another level.
+{
+  const overridesSource = await readFile('static/v2/jlpt-overrides.js', 'utf8');
+  const levelCorrections = await import('data:text/javascript;base64,' + Buffer.from(overridesSource).toString('base64'));
+  assert.equal(levelCorrections.japaneseLevelExpressionOverrides['バス'], 5);
+  const entries = [
+    { id:'bus', word:'バス', furigana:'バス', meaning:'bus', jlpt:1 },
+    { id:'bath', word:'バス', furigana:'バス', meaning:'bath', jlpt:1 },
+    { id:'advanced', word:'現像', furigana:'げんぞう', meaning:'developing', jlpt:1 },
+    { id:'basic', word:'猫', furigana:'ねこ', meaning:'cat', jlpt:5 }
+  ];
+  const original = structuredClone(entries);
+  let state = {v2Learning:{version:1,profiles:{jp:{level:1,schedules:{old:{id:'basic',kind:'word',prompt:'meaning',due:0}}}}}};
+  const target = new Container();
+  const a = { language:()=> 'jp', escape:s=>s, levelCorrections,
+    getEntries:async()=>entries, loadLearning:async()=>structuredClone(state), saveLearning:async s=>{state=structuredClone(s)} };
+  let cleanup = await mountLearn(target,a);
+  const act = async action => {const e=new Event('click');Object.defineProperty(e,'target',{value:{closest:()=>({dataset:{action}})}});target.dispatchEvent(e);await tick();};
+  await act('start-words'); assert.match(target.innerHTML,/現像/); assert.doesNotMatch(target.innerHTML,/バス|猫/);
+  await act('home'); await act('start-reviews'); assert.match(target.innerHTML,/猫/, 'existing reviews remain available');
+  cleanup(); state.v2Learning.profiles.jp.level = 5;
+  cleanup = await mountLearn(target,a); await act('start-words'); assert.match(target.innerHTML,/バス/);
+  assert.deepEqual(entries, original, 'dictionary entries are not rewritten');
+  assert.ok(state.v2Learning.profiles.jp.schedules.old, 'existing progress survives');
+  cleanup();
+}
+
+// Installed dictionaries retain their original records. Level selection uses
+// generated corrections in memory, including explicit removals and stable IDs.
+{
+  const loadModule = async name => import('data:text/javascript;base64,' + Buffer.from(await readFile(`static/v2/${name}.js`, 'utf8')).toString('base64'));
+  const levelCorrections = {...await loadModule('jlpt-overrides'), ...await loadModule('other-level-overrides')};
+  async function check(lang, level, entries, expected, absent) {
+    const target = new Container();
+    const state = {v2Learning:{version:1,profiles:{[lang]:{level}}}};
+    const original = structuredClone(entries);
+    const cleanup = await mountLearn(target, {language:()=>lang,escape:s=>s,levelCorrections,
+      getEntries:async()=>entries,loadLearning:async()=>structuredClone(state),saveLearning:async()=>{}});
+    const e = new Event('click'); Object.defineProperty(e,'target',{value:{closest:()=>({dataset:{action:'start-words'}})}});
+    target.dispatchEvent(e); await tick();
+    assert.match(target.innerHTML, expected); assert.doesNotMatch(target.innerHTML, absent);
+    assert.deepEqual(entries, original); cleanup();
+  }
+  await check('jp',1,[
+    {id:'jmdict:1217070',word:'玩具',furigana:'おもちゃ',meaning:'toy',jlpt:1},
+    {id:'jmdict:1527110',word:'未だ',furigana:'まだ',meaning:'still',jlpt:1},
+    {id:'jmdict:2863107',word:'玩具',furigana:'がんぐ',meaning:'toy',jlpt:1}
+  ], /がんぐ/, /おもちゃ|まだ/);
+  await check('jp',4,[{id:'jmdict:1217070',word:'玩具',furigana:'おもちゃ',meaning:'toy',jlpt:1}],/おもちゃ/,/Session complete/);
+  await check('cn',1,[{id:'old-good',simplified:'好',pinyin:'hao3',meaning:'good',hsk:6},
+    {id:'other',simplified:'假',pinyin:'jia3',meaning:'fake',hsk:6}],/好/,/假/);
+  await check('ko',1,[{id:'legacy',word:'거리02',meaning:'street',topik:2},
+    {id:'other',word:'unknown',meaning:'other',topik:2}],/거리02/,/unknown/);
+  // Explicit zero corrections are meaningful and must exclude an old tag.
+  const target = new Container();
+  const cleanup = await mountLearn(target,{language:()=> 'cn',escape:s=>s,
+    levelCorrections:{chineseLevelWordOverrides:{'假':0}},
+    getEntries:async()=>[{id:'x',simplified:'假',meaning:'fake',hsk:1}],
+    loadLearning:async()=>({v2Learning:{version:1,profiles:{cn:{level:1}}}}),saveLearning:async()=>{}});
+  const e = new Event('click');Object.defineProperty(e,'target',{value:{closest:()=>({dataset:{action:'start-words'}})}});target.dispatchEvent(e);await tick();
+  assert.match(target.innerHTML,/No new tagged entries/);cleanup();
+}

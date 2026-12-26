@@ -25,6 +25,23 @@ def load_levels(path, word_col, level_col):
     return result
 
 
+def chinese_hsk_forms(word):
+    """Resolve simple optional interior text; remove trailing annotations only.
+
+    Unknown or complex parenthesis syntax stays literal rather than assigning a
+    level to a possibly unrelated prefix.
+    """
+    word = word.strip()
+    optional = re.fullmatch(r"([\u3400-\u9fff]+)（([\u3400-\u9fff]+)）([\u3400-\u9fff]+)", word)
+    if optional:
+        prefix, inserted, suffix = optional.groups()
+        return (prefix + suffix, prefix + inserted + suffix)
+    annotation = re.fullmatch(r"([^（）]+)（[^（）]+）", word)
+    if annotation:
+        return (annotation.group(1).strip(),)
+    return (word,)
+
+
 def chinese():
     # CEDICT lines: traditional simplified [pinyin] /definition/
     records = []
@@ -53,22 +70,29 @@ def chinese():
         m = re.match(r"^\d+\s+(.+)$", line.strip())
         if m and current_level:
             for word in m.group(1).split("｜"):
-                levels[word.split("（")[0].strip()] = current_level
+                for form in chinese_hsk_forms(word):
+                    if form:
+                        levels[form] = min(levels.get(form, current_level), current_level)
     for r in records:
-        r["hsk"] = levels.get(r["simplified"], levels.get(r["traditional"], 0))
+        matches = [levels[form] for form in (r["simplified"], r["traditional"])
+                   if form in levels]
+        r["hsk"] = min(matches, default=0)
     return records
 
 
 def japanese():
-    # JLPT classification is retained from the project's curated CSV.
+    # The CSV classifies expressions, not individual JMdict entries or senses.
+    # For conflicting tags, choose the most beginner level (largest number).
     levels = {}
     with (RES / "jlpt.csv").open(encoding="utf-8-sig", newline="") as f:
         for row in csv.DictReader(f):
-            if row.get("expression"):
-                tags = row.get("tags", "")
-                # The source uses both JLPT_1..JLPT_5 and JLPT_N1..JLPT_N5.
-                m = re.search(r"JLPT_(?:N)?([1-5])", tags)
-                if m: levels[row["expression"]] = int(m.group(1))
+            expression = (row.get("expression") or "").strip()
+            tags = row.get("tags") or ""
+            # The source uses both JLPT_1..JLPT_5 and JLPT_N1..JLPT_N5.
+            matches = re.findall(r"\bJLPT_(?:N)?([1-5])\b", tags)
+            if expression and matches:
+                levels[expression] = max(levels.get(expression, 0),
+                                         *(int(level) for level in matches))
     # Surface forms are not unique. JMdict's ent_seq identifies each entry
     # independently of its spellings, readings, glosses, and source order.
     # This changes the old surface-form IDs; consumers need a migration.
@@ -112,7 +136,8 @@ def korean():
             word = re.sub(r"\d+$", "", (row.get("word") or "").strip())
             level = (row.get("topik_level") or "").strip()
             if word and level in ("A", "B"):
-                levels[word] = 1 if level == "A" else 2
+                rank = 1 if level == "A" else 2
+                levels[word] = min(levels.get(word, rank), rank)
 
     records = []
     with (RES / "kengdic.tsv").open(encoding="utf-8-sig", newline="") as f:

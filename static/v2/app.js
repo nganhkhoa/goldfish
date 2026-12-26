@@ -1,6 +1,8 @@
 import { createStorage } from './storage.js';
 import { mountSearch } from './search.js';
-import { mountLearn } from './learn.js?v=20261226-2';
+import { mountLearn } from './learn.js?v=20261226-4';
+import { japaneseLevelExpressionOverrides, japaneseLevelEntryOverrides, japaneseLevelWordOverrides } from './jlpt-overrides.js?v=20261226-4';
+import { chineseLevelEntryOverrides, chineseLevelWordOverrides, koreanLevelWordOverrides } from './other-level-overrides.js?v=20261226-4';
 import { mountReader } from './reader.js';
 import { mountEntry } from './entry.js';
 import { mountNotebook } from './notebook.js';
@@ -49,7 +51,7 @@ function navigate(url) {
   if (!mayNavigate()) return;
   history.pushState(null, '', url); applyRoute(); render();
 }
-const api = { ...store, language: () => language, escape: esc, entryUrl, notify: text => { notice.textContent = text; },
+const api = { ...store, levelCorrections: { japaneseLevelExpressionOverrides, japaneseLevelEntryOverrides, japaneseLevelWordOverrides, chineseLevelEntryOverrides, chineseLevelWordOverrides, koreanLevelWordOverrides }, language: () => language, escape: esc, entryUrl, notify: text => { notice.textContent = text; },
   setSearchQuery: query => { if (view !== 'search') return; searchQuery = query; history.replaceState(null, '', routeUrl('search', language, null, query)); currentUrl = location.href; } };
 // Learning backup has its own explicit controls; never silently start Drive sync.
 delete api.syncLearning;
