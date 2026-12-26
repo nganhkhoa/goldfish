@@ -13,17 +13,15 @@ const c = new Container(); let unmount = await mountLearn(c, api);
 async function click(action, id) { const e = new Event('click'); Object.defineProperty(e, 'target', {value:{closest:()=>({dataset:{action,id}})}}); c.dispatchEvent(e); await tick(); }
 async function submit(form, values) { const e = new Event('submit', {cancelable:true}); Object.defineProperty(e, 'target', {value:{dataset:{form},...values}}); c.dispatchEvent(e); await tick(); }
 await submit('onboard', {level:'1'});
-await click('study-notebook'); assert.match(c.innerHTML, /No word checks recorded/);
-await click('home'); await click('start-words'); await click('begin-checks');
-await submit('answer', {answer:'wrong'}); assert.match(c.innerHTML, /Not an exact match/);
-await click('grade-incorrect'); await click('skip-prompt');
-await click('home'); await click('study-notebook'); assert.match(c.innerHTML, /你好/); assert.match(c.innerHTML, /In progress/);
-let state = await store.loadLearning(); assert.equal(state.v2Learning.profiles.cn.schedules[JSON.stringify(['word','42','meaning'])].stage, 0);
-assert.equal(Object.keys(state.v2Learning.profiles.cn.schedules).length, 1);
-unmount(); unmount = await mountLearn(c, api); await click('start-words'); await click('begin-checks');
+await click('study-notebook'); assert.match(c.innerHTML, /No words in your learning list yet/);
+await click('home'); await click('start-words'); await click('learn-next');
+await click('home'); await click('study-notebook'); assert.match(c.innerHTML, /你好/); assert.match(c.innerHTML, /Ready for review/);
+let state = await store.loadLearning(); assert.equal(Object.keys(state.v2Learning.profiles.cn.schedules).length, 2);
+unmount(); unmount = await mountLearn(c, api); await click('start-words'); assert.match(c.innerHTML, /No new tagged entries/);
+await click('home'); await click('study-notebook'); await click('review-word', '42');
+await submit('answer', {answer:'wrong'}); assert.match(c.innerHTML, /Not an exact match/); await click('grade-incorrect');
 await submit('answer', {answer:'ni3 hao3'}); assert.match(c.innerHTML, /Matched/); await click('grade-correct');
 await click('home'); await click('study-notebook'); assert.match(c.innerHTML, /All checks attempted/);
-await click('review-word', '42'); assert.match(c.innerHTML, /Review/); await submit('answer', {answer:'hello'}); await click('grade-correct');
-state = await store.loadLearning(); assert.equal(state.v2Learning.profiles.cn.schedules[JSON.stringify(['word','42','meaning'])].stage, 1);
+state = await store.loadLearning(); assert.equal(state.v2Learning.profiles.cn.schedules[JSON.stringify(['word','42','meaning'])].stage, 0);
 assert.equal(state.v2Learning.profiles.cn.schedules[JSON.stringify(['word','42','reading'])].stage, 1);
-unmount(); store.close(); console.log('Studied notebook: persistence, partial/resumed lesson, incorrect answer and review passed.');
+unmount(); store.close(); console.log('Learning list: persistence, fresh selection, incorrect answer and review passed.');

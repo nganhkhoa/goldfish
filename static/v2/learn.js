@@ -77,7 +77,9 @@ export async function mountLearn(container, api) {
     }
     const existing = root[KEY]?.profiles[lang];
     if (existing != null && (!object(existing) || !LEVELS[lang].includes(existing.level) ||
-        ['schedules', 'exposures', 'probes'].some(key => existing[key] != null && !object(existing[key])) ||
+        ['schedules', 'exposures', 'probes', 'skippedLessons'].some(key => existing[key] != null && !object(existing[key])) ||
+        (existing.skippedLessons != null && ['word', 'character'].some(kind => existing.skippedLessons[kind] != null &&
+          (!Array.isArray(existing.skippedLessons[kind]) || existing.skippedLessons[kind].some(id => typeof id !== 'string')))) ||
         (existing.lessonsSinceProbe != null && (!Number.isSafeInteger(existing.lessonsSinceProbe) || existing.lessonsSinceProbe < 0)))) {
       throw new Error('Learning profile has an unsupported format');
     }
@@ -194,7 +196,7 @@ export async function mountLearn(container, api) {
     return `${header('Learning')}<p>Starting at <strong>${esc(levelName(lang, profile.level))}</strong> · ${esc(SOURCE[lang])}. Earlier levels are assumed familiar, not mastered.</p>
       <p>${due.length} prompt${due.length === 1 ? '' : 's'} due${next ? ` · next future review ${esc(dateText(next))}` : ''}. ${chars} ${lang === 'ko' ? 'Hangul blocks' : 'characters'} encountered in studied words; exposure is not mastery.</p>
       <p><button type="button" data-action="start-words">Learn words (up to 5)</button> ${lang !== 'ko' ? '<button type="button" data-action="start-characters">Learn characters (up to 5)</button>' : ''} <button type="button" data-action="start-reviews" ${due.length ? '' : 'disabled'}>Review due (up to 20 prompts)</button></p>
-      <p><button type="button" data-action="study-notebook">Studied words notebook (${studiedWords().length})</button> <small>Separate from saved dictionary entries.</small></p>
+      <p><button type="button" data-action="study-notebook">Learning list (${studiedWords().length})</button> <small>Separate from saved dictionary entries.</small></p>
       <details><summary>Change starting level</summary><form data-form="level"><label>Learn this level <select name="level">${levelSelect(profile.level)}</select></label> <button>Save level</button></form><p>Changing this preference keeps your existing progress; it does not mark other levels mastered.</p></details>
       <details><summary>Limitations and privacy</summary><p>Progress is stored locally through this app. Saving a dictionary entry is separate from learning it. No previous notebook schedules are imported or changed. The simple schedule is independent for meaning and reading; answers and schedules are not a proficiency assessment.</p><p>Levels are dictionary word tags, not verified character curricula; untagged entries are not automatically beginner material. Single-character lessons use only tagged standalone entries, which may have multiple readings or senses. Examples are dictionary words, not sentences; their full readings are not split into character readings.</p><p>${lang === 'ko' ? 'Korean pronunciation and character lessons are unavailable: Hangul-block exposure does not imply a block meaning, and Hanja mappings are not inferred.' : lang === 'cn' ? 'Reading checks accept the source’s numbered pinyin, with spaces optional; tone marks are not converted. Dictionary readings may not cover all variants.' : 'Reading checks use the displayed whole-entry kana only; alternative readings and form restrictions are not reliably aligned in this dataset.'} Meaning checks match exact dictionary fragments separated by semicolons or slashes; use the override for other valid answers.</p></details>
       ${typeof api.syncLearning === 'function' ? '<p><button type="button" data-action="sync">Sync learning now</button> <small>Optional; sync destination and conflict handling are provided by the app.</small></p>' : ''}</section>`;
@@ -202,14 +204,14 @@ export async function mountLearn(container, api) {
   function studyNotebook() {
     const words = studiedWords();
     const dueWords = dueItems().filter(([, s]) => s.kind === 'word').length;
-    return `${header('Studied words notebook')}<p>Separate from the dictionary notebook. Words appear after you record a lesson check; skips alone do not add them. Complete means every current prompt was attempted, not that it was answered correctly or mastered. Earlier recorded checks are included.</p>
+    return `${header('Learning list')}<p>Separate from the dictionary notebook. Choose Learn &amp; continue to add a word for review; skipped words are not added. Earlier recorded checks are included.</p>
       <p><button type="button" data-action="review-word-due" ${dueWords ? '' : 'disabled'}>Review due words (${dueWords} prompts)</button> <button type="button" data-action="home">Back to Learning</button></p>
       ${words.length ? `<ul>${words.map(({ id, entry, attempted, complete }) => {
         if (!entry) return `<li>Unavailable dictionary entry (ID ${esc(id)}). Its progress is preserved.</li>`;
         const schedules = attempted.map(p => profile.schedules[scheduleKey('word', id, p)]);
         const due = schedules.filter(s => Number(s.due) <= Date.now()).length;
-        return `<li>${wordHtml(entry, true)} — ${esc(entry.meaning)} · ${complete ? 'All checks attempted' : 'In progress'} · ${due} due <button type="button" data-action="review-word" data-id="${esc(id)}">Review this word</button></li>`;
-      }).join('')}</ul>` : '<p>No word checks recorded yet.</p>'}</section>`;
+        return `<li>${wordHtml(entry, true)} — ${esc(entry.meaning)} · ${schedules.some(s => s.lastReviewed != null) ? (complete && schedules.every(s => s.lastReviewed != null) ? 'All checks attempted' : 'In progress') : 'Ready for review'} · ${due} due <button type="button" data-action="review-word" data-id="${esc(id)}">Review this word</button></li>`;
+      }).join('')}</ul>` : '<p>No words in your learning list yet.</p>'}</section>`;
   }
   function lesson() {
     const task = current();
@@ -218,7 +220,7 @@ export async function mountLearn(container, api) {
     if (!e) return `${header('Unavailable')}<p>This entry is no longer in the dictionary.</p><button data-action="next">Skip</button></section>`;
     const progress = `${session.index + 1} / ${session.queue.length}`;
     if (task.phase === 'lesson') {
-      return `${header(`${task.kind === 'character' ? 'Character' : 'Word'} lesson · ${progress}`)}<p>${wordHtml(e, true)}</p>${lang === 'ko' ? '<p>Pronunciation unavailable</p>' : !reading(lang, e) ? '<p>Reading unavailable</p>' : ''}<p>${esc(e.meaning)}</p>${lang === 'ko' ? '<p>Hangul blocks have not been assigned independent meanings or pronunciations.</p>' : relatedHtml(e)}<p><button type="button" data-action="begin-checks">Check understanding</button> <button type="button" data-action="save-entry">Save dictionary entry</button> <button type="button" data-action="next">Skip item</button></p><button type="button" data-action="home">End session</button></section>`;
+      return `${header(`${task.kind === 'character' ? 'Character' : 'Word'} lesson · ${progress}`)}<p>${wordHtml(e, true)}</p>${lang === 'ko' ? '<p>Pronunciation unavailable</p>' : !reading(lang, e) ? '<p>Reading unavailable</p>' : ''}<p>${esc(e.meaning)}</p>${lang === 'ko' ? '<p>Hangul blocks have not been assigned independent meanings or pronunciations.</p>' : relatedHtml(e)}<p><button type="button" data-action="learn-next">Learn &amp; continue</button> <button type="button" data-action="next">Skip</button></p><p>Skipped items are excluded from future new lessons in this mode and are not added to your learning list.</p><button type="button" data-action="home">End session</button></section>`;
     }
     const prompt = task.prompt || task.prompts[task.promptIndex];
     const expected = prompt === 'reading' ? reading(lang, e) : meanings(e).join(' / ');
@@ -242,8 +244,8 @@ export async function mountLearn(container, api) {
     return null;
   }
   function end() {
-    const candidate = diagnosticCandidate();
-    return `${header('Session complete')}<p>${session ? `${session.completed} lesson${session.completed === 1 ? '' : 's'} completed; ${session.answered} prompt${session.answered === 1 ? '' : 's'} recorded.` : ''}</p>${candidate ? `<p>An optional one-question earlier-level sample is available (${esc(levelName(lang, levelOf(lang, candidate)))}). It will not change your schedule.</p><button type="button" data-action="probe">Try sample</button> <button type="button" data-action="dismiss-probe">Not now</button>` : ''}<p><button type="button" data-action="home">Back to Learning</button></p></section>`;
+    const candidate = null;
+    return `${header('Session complete')}<p>${session ? `${session.completed} lesson${session.completed === 1 ? '' : 's'} completed; ${session.answered} review prompt${session.answered === 1 ? '' : 's'} recorded.` : ''}</p>${candidate ? `<p>An optional one-question earlier-level sample is available (${esc(levelName(lang, levelOf(lang, candidate)))}). It will not change your schedule.</p><button type="button" data-action="probe">Try sample</button> <button type="button" data-action="dismiss-probe">Not now</button>` : ''}<p><button type="button" data-action="home">Back to Learning</button></p></section>`;
   }
   function render() {
     if (controller.signal.aborted) return;
@@ -259,9 +261,14 @@ export async function mountLearn(container, api) {
       session = { mode, queue: dueItems().slice(0, 20).map(([, s]) => ({ id: String(s.id), kind: s.kind, prompt: s.prompt, phase: 'check' })), index: 0, completed: 0, answered: 0 };
     } else {
       const kind = mode === 'characters' ? 'character' : 'word';
-      const queue = items.filter(e => levelOf(lang, e) === Number(profile.level) && (kind !== 'character' || isCharacter(lang, e)) && promptTypes(e).some(p => !profile.schedules[scheduleKey(kind, e.id, p)])).slice(0, 5).map(e => ({ id: String(e.id), kind, prompts: promptTypes(e).filter(p => !profile.schedules[scheduleKey(kind, e.id, p)]), promptIndex: 0, phase: 'lesson', allAnswered: true }));
+      // A schedule of any prompt already puts the item in this learning track;
+      // partially recorded older lessons belong in review, not fresh lessons.
+      const learned = new Set(Object.values(profile.schedules).filter(s => s && s.kind === kind && s.id != null).map(s => String(s.id)));
+      const skipped = new Set(profile.skippedLessons?.[kind] || []);
+      const queue = items.filter(e => levelOf(lang, e) === Number(profile.level) && (kind !== 'character' || isCharacter(lang, e)) && !learned.has(String(e.id)) && !skipped.has(String(e.id)))
+        .slice(0, 5).map(e => ({ id: String(e.id), kind, prompts: promptTypes(e), promptIndex: 0, phase: 'lesson', allAnswered: true }));
       session = { mode, queue, index: 0, completed: 0, answered: 0 };
-      if (!queue.length) notice = 'No new tagged entries found at this level for this mode. Existing or untagged entries are not included.';
+      if (!queue.length) notice = 'No new tagged entries found at this level for this mode. Learned, skipped, and untagged entries are not included.';
     }
     view = 'session';
   }
@@ -357,15 +364,37 @@ export async function mountLearn(container, api) {
           view = 'session';
         } else notice = 'No reviewable checks are available for this word.';
       }
+      else if (action === 'learn-next') {
+        const task = current(), e = byId.get(task.id), now = Date.now();
+        if (task && e && task.phase === 'lesson') {
+          for (const prompt of promptTypes(e)) {
+            const key = scheduleKey(task.kind, task.id, prompt);
+            // Preserve any progress from an earlier partial lesson or review.
+            profile.schedules[key] ||= { id: task.id, kind: task.kind, prompt, stage: 0, due: now, lastReviewed: null, algorithm: 1 };
+          }
+          if (task.kind === 'word') expose(e, 'learned', true, now);
+          session.completed++;
+          advance();
+          await persist();
+        }
+      }
       else if (action === 'begin-checks') current().phase = 'check';
-      else if (action === 'next') advance();
+      else if (action === 'next') {
+        const task = current();
+        if (task?.phase === 'lesson' && (session.mode === 'words' || session.mode === 'characters')) {
+          const skipped = (profile.skippedLessons ||= {});
+          const ids = skipped[task.kind] ||= [];
+          if (!ids.includes(task.id)) ids.push(task.id);
+          advance();
+          await persist();
+        } else advance();
+      }
       else if (action === 'skip-prompt') {
         const task = current();
         if (session.mode === 'diagnostic') { profile.lessonsSinceProbe = 0; advance(); await persist(); }
         else if (session.mode === 'review') advance();
         else { task.allAnswered = false; task.promptIndex++; if (task.promptIndex >= task.prompts.length) advance(); }
       } else if (action === 'grade-correct' || action === 'grade-incorrect') await grade(action === 'grade-correct');
-      else if (action === 'save-entry') { await api.save(lang, byId.get(current().id).id); notice = 'Entry saved separately from learning.'; }
       else if (action === 'sync' && typeof api.syncLearning === 'function') {
         if (saveFailed && !(await persist())) { /* Do not sync stale local state. */ }
         else { await api.syncLearning(); notice = 'Sync request completed; sync behavior is managed by the app.'; }
