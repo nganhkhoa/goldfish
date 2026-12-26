@@ -9,7 +9,7 @@ const api = { language:()=> 'cn', escape:s=>s, getEntries:async()=>[{id:42,simpl
 const container = new Container(); const unmount = await mountLearn(container,api);
 function click(action) { const e = new Event('click'); Object.defineProperty(e,'target',{value:{closest:()=>({dataset:{action}})}}); container.dispatchEvent(e); }
 click('start-words'); await tick(); assert.match(container.innerHTML,/Word lesson/);
-assert.match(container.innerHTML,/Learn &amp; continue/); assert.doesNotMatch(container.innerHTML,/Save dictionary entry|Check understanding/);
+assert.match(container.innerHTML,/Next card/); assert.doesNotMatch(container.innerHTML,/Save dictionary entry|Check understanding/);
 click('learn-next'); await tick(); assert.equal(typeof resolveSave,'function');
 const formEvent = new Event('submit',{cancelable:true}); Object.defineProperty(formEvent,'target',{value:{dataset:{form:'answer'}}}); container.dispatchEvent(formEvent); assert.equal(formEvent.defaultPrevented,true,'busy form must not navigate');
 resolveSave(); await tick(); unmount(); const old=container.innerHTML; click('start-words'); await tick(); assert.equal(container.innerHTML,old,'unmount removes listeners');

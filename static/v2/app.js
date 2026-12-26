@@ -1,6 +1,6 @@
 import { createStorage } from './storage.js';
 import { mountSearch } from './search.js';
-import { mountLearn } from './learn.js';
+import { mountLearn } from './learn.js?v=20261226-2';
 import { mountReader } from './reader.js';
 import { mountEntry } from './entry.js';
 import { mountNotebook } from './notebook.js';

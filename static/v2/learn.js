@@ -204,7 +204,7 @@ export async function mountLearn(container, api) {
   function studyNotebook() {
     const words = studiedWords();
     const dueWords = dueItems().filter(([, s]) => s.kind === 'word').length;
-    return `${header('Learning list')}<p>Separate from the dictionary notebook. Choose Learn &amp; continue to add a word for review; skipped words are not added. Earlier recorded checks are included.</p>
+    return `${header('Learning list')}<p>Separate from the dictionary notebook. Choose Next card to add a word for review; skipped words are not added. Earlier recorded checks are included.</p>
       <p><button type="button" data-action="review-word-due" ${dueWords ? '' : 'disabled'}>Review due words (${dueWords} prompts)</button> <button type="button" data-action="home">Back to Learning</button></p>
       ${words.length ? `<ul>${words.map(({ id, entry, attempted, complete }) => {
         if (!entry) return `<li>Unavailable dictionary entry (ID ${esc(id)}). Its progress is preserved.</li>`;
@@ -220,7 +220,7 @@ export async function mountLearn(container, api) {
     if (!e) return `${header('Unavailable')}<p>This entry is no longer in the dictionary.</p><button data-action="next">Skip</button></section>`;
     const progress = `${session.index + 1} / ${session.queue.length}`;
     if (task.phase === 'lesson') {
-      return `${header(`${task.kind === 'character' ? 'Character' : 'Word'} lesson · ${progress}`)}<p>${wordHtml(e, true)}</p>${lang === 'ko' ? '<p>Pronunciation unavailable</p>' : !reading(lang, e) ? '<p>Reading unavailable</p>' : ''}<p>${esc(e.meaning)}</p>${lang === 'ko' ? '<p>Hangul blocks have not been assigned independent meanings or pronunciations.</p>' : relatedHtml(e)}<p><button type="button" data-action="learn-next">Learn &amp; continue</button> <button type="button" data-action="next">Skip</button></p><p>Skipped items are excluded from future new lessons in this mode and are not added to your learning list.</p><button type="button" data-action="home">End session</button></section>`;
+      return `${header(`${task.kind === 'character' ? 'Character' : 'Word'} lesson · ${progress}`)}<p>${wordHtml(e, true)}</p>${lang === 'ko' ? '<p>Pronunciation unavailable</p>' : !reading(lang, e) ? '<p>Reading unavailable</p>' : ''}<p>${esc(e.meaning)}</p>${lang === 'ko' ? '<p>Hangul blocks have not been assigned independent meanings or pronunciations.</p>' : relatedHtml(e)}<p><button type="button" data-action="learn-next">Next card</button> <button type="button" data-action="next">Skip</button></p><p>Skipped items are excluded from future new lessons in this mode and are not added to your learning list.</p><button type="button" data-action="home">End session</button></section>`;
     }
     const prompt = task.prompt || task.prompts[task.promptIndex];
     const expected = prompt === 'reading' ? reading(lang, e) : meanings(e).join(' / ');
@@ -378,7 +378,6 @@ export async function mountLearn(container, api) {
           await persist();
         }
       }
-      else if (action === 'begin-checks') current().phase = 'check';
       else if (action === 'next') {
         const task = current();
         if (task?.phase === 'lesson' && (session.mode === 'words' || session.mode === 'characters')) {

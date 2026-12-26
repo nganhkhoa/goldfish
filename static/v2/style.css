@@ -103,10 +103,10 @@ textarea { max-width: 100%; width: 100%; min-height: 10rem; line-height: 1.6; }
 .search-form > label, .notebook-controls label { color: var(--muted); font-size: .85rem; font-weight: 600; }
 .search-form > label { display: block; }
 .search-form input[type=search] { flex: 1 1 15rem; min-width: 0; }
-.search-form button[type=submit], .v2-reader > .r-row > button:first-child, .learn-v2 [data-action=start-words], .learn-v2 [data-action=begin-checks], .learn-v2 form[data-form=answer] button {
+.search-form button[type=submit], .v2-reader > .r-row > button:first-child, .learn-v2 [data-action=start-words], .learn-v2 [data-action=learn-next], .learn-v2 form[data-form=answer] button {
   color: #fff; background: #68388e; border-color: #68388e;
 }
-.search-form button[type=submit]:hover, .v2-reader > .r-row > button:first-child:hover, .learn-v2 [data-action=start-words]:hover, .learn-v2 [data-action=begin-checks]:hover, .learn-v2 form[data-form=answer] button:hover { background: #51286f; border-color: #51286f; }
+.search-form button[type=submit]:hover, .v2-reader > .r-row > button:first-child:hover, .learn-v2 [data-action=start-words]:hover, .learn-v2 [data-action=learn-next]:hover, .learn-v2 form[data-form=answer] button:hover { background: #51286f; border-color: #51286f; }
 .search-result { position: relative; padding: 1.15rem 5rem 1.15rem 0; border-top: 1px solid var(--line); }
 .search-result h2 { font-size: 1.75rem; font-weight: 500; margin: 0; }
 .search-result h2 a, .notebook-item h2 a { color: var(--ink); text-decoration: none; }
