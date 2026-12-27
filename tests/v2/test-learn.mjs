@@ -96,7 +96,7 @@ console.log('Learn: fresh lesson selection, persistent skips and existing schedu
 {
   const overridesSource = await readFile('static/v2/jlpt-overrides.js', 'utf8');
   const levelCorrections = await import('data:text/javascript;base64,' + Buffer.from(overridesSource).toString('base64'));
-  assert.equal(levelCorrections.japaneseLevelExpressionOverrides['バス'], 5);
+  assert.equal(levelCorrections.japaneseLevelReadingOverrides['バス']['ばす'], 5);
   const entries = [
     { id:'bus', word:'バス', furigana:'バス', meaning:'bus', jlpt:1 },
     { id:'bath', word:'バス', furigana:'バス', meaning:'bath', jlpt:1 },
@@ -136,11 +136,19 @@ console.log('Learn: fresh lesson selection, persistent skips and existing schedu
     assert.deepEqual(entries, original); cleanup();
   }
   await check('jp',1,[
-    {id:'jmdict:1217070',word:'玩具',furigana:'おもちゃ',meaning:'toy',jlpt:1},
-    {id:'jmdict:1527110',word:'未だ',furigana:'まだ',meaning:'still',jlpt:1},
-    {id:'jmdict:2863107',word:'玩具',furigana:'がんぐ',meaning:'toy',jlpt:1}
-  ], /がんぐ/, /おもちゃ|まだ/);
-  await check('jp',4,[{id:'jmdict:1217070',word:'玩具',furigana:'おもちゃ',meaning:'toy',jlpt:1}],/おもちゃ/,/Session complete/);
+    {id:'jmdict:1584920',word:'予言',furigana:'よげん',meaning:levelCorrections.japaneseEntryReadingOverrides['jmdict:1584920'][4],jlpt:1},
+    {id:'jmdict:2826481',word:'予言',furigana:'かねごと',meaning:levelCorrections.japaneseEntryReadingOverrides['jmdict:2826481'][4],jlpt:1},
+    {id:'legacy',word:'予言',furigana:'かねごと',meaning:'promise',jlpt:1},
+    {id:'other',word:'別語',furigana:'よげん',meaning:'other',jlpt:0}
+  ], /よげん/, /かねごと/);
+  await check('jp',1,[{id:'jmdict:2863107',word:'玩具',furigana:'がんぐ',meaning:levelCorrections.japaneseEntryReadingOverrides['jmdict:2863107'][4],jlpt:1}],/がんぐ/,/Session complete/);
+  await check('jp',4,[{id:'jmdict:1217070',word:'玩具',furigana:'おもちゃ',
+    meaning:levelCorrections.japaneseEntryReadingOverrides['jmdict:1217070'][4],jlpt:1}], /おもちゃ/, /Session complete/);
+  await check('jp',5,[{id:'jmdict:1527110',word:'未だ',furigana:'まだ',
+    meaning:levelCorrections.japaneseEntryReadingOverrides['jmdict:1527110'][4],jlpt:1}], /まだ/, /Session complete/);
+  await check('jp',4,[{id:'jmdict:1154860',word:'案内',furigana:'あんない',
+    meaning:levelCorrections.japaneseEntryReadingOverrides['jmdict:1154860'][4],jlpt:0}], /案内/, /Session complete/);
+  await check('jp',5,[{id:'legacy-megane',word:'眼鏡',furigana:'メガネ',meaning:'spectacles',jlpt:1}], /眼鏡/, /Session complete/);
   await check('cn',1,[{id:'old-good',simplified:'好',pinyin:'hao3',meaning:'good',hsk:6},
     {id:'other',simplified:'假',pinyin:'jia3',meaning:'fake',hsk:6}],/好/,/假/);
   await check('ko',1,[{id:'legacy',word:'거리02',meaning:'street',topik:2},

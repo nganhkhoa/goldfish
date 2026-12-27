@@ -1,82 +1,64 @@
-"""Generate conservative JLPT evidence for already-installed dictionaries.
+"""Generate reading-specific JLPT evidence for installed dictionaries.
 
-The CSV classifies expressions, not JMdict senses. A match to *any* bundled
-entry form (including alternate spellings/readings) is candidate evidence, not
-proof: homographs, homophones, and JMdict reading restrictions can make it
-wrong. Choose the most beginner band and never infer separate sense levels.
-
-Use only the forms/IDs from jp.json.gz, NOT its derived jlpt field. That field
-was built from this same CSV and is not independent corroboration. The ID map
-allows consumers to distinguish entries. The word fallback is necessarily
-coarser for legacy clients that only look up the primary word: in particular,
-玩具/がんぐ gets the same conservative fallback as 玩具/おもちゃ.
+Entry data is keyed by JMdict ID and guarded by the original word and reading;
+legacy IDs use only direct CSV expression/reading evidence. No records are
+rewritten. Equal expression/reading pairs can still represent multiple senses.
 """
 import csv
 import gzip
 import json
 import re
 from pathlib import Path
+try:
+    from .jlpt_levels import load_levels
+except ImportError:
+    from jlpt_levels import load_levels
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def expression_levels(path):
-    levels = {}
+def source_expressions(path):
+    # Include even kanji rows with a blank reading: old builders used the
+    # expression alone, so their stored levels may need an explicit removal.
+    result = set()
     with path.open(encoding='utf-8-sig', newline='') as source:
         for row in csv.DictReader(source):
-            expression = (row.get('expression') or '').strip()
-            tags = re.findall(r'\bJLPT_(?:N)?([1-5])\b', row.get('tags') or '')
-            if expression and tags:
-                levels.setdefault(expression, set()).update(map(int, tags))
-    return levels
+            word = (row.get('expression') or '').strip()
+            if word and re.search(r'\bJLPT_(?:N)?[1-5]\b', row.get('tags') or ''):
+                result.add(word)
+    return result
 
 
-def conflicts(path):
-    return {word: max(values) for word, values in sorted(expression_levels(path).items()) if len(values) > 1}
-
-
-def alias_corrections(csv_path, dictionary_path):
-    """Return (entry-ID, primary-word) candidate corrections.
-
-    Match exact CSV expressions against all serialized forms, including the
-    primary and alternate readings. Do not index the CSV reading column alone:
-    that would spread a tag to every unrelated word sharing a pronunciation.
-    This still cannot disambiguate forms or reading restrictions within entries.
-    Only emit evidence more beginner than the primary expression's CSV level;
-    the existing expression-conflict map handles that expression separately.
-    """
-    levels = {word: max(values) for word, values in expression_levels(csv_path).items()}
-    with gzip.open(dictionary_path, 'rt', encoding='utf-8') as source:
-        entries = json.load(source)
-    ids, words = {}, {}
+def entry_overrides(entries, expressions):
+    data = {}
     for entry in entries:
-        word = entry.get('word') or ''
-        forms = [word, entry.get('furigana') or '', *(entry.get('alternatives') or [])]
-        candidate = max((levels.get(form, 0) for form in forms), default=0)
-        if word and candidate > levels.get(word, 0):
-            entry_id = entry.get('id')
-            if entry_id:
-                ids[str(entry_id)] = candidate
-            words[word] = max(words.get(word, 0), candidate)
-    return dict(sorted(ids.items())), dict(sorted(words.items()))
+        forms = entry.get('readingForms', [])
+        tagged = any(any(f['levels'].values()) for f in forms)
+        # Omitted entries are known to have no JLPT evidence or restrictions,
+        # no incompatible original reading, and no old expression-level tag.
+        # A multi-reading entry alone does not require an overlay: old records
+        # keep their stored fields and new records already carry all metadata.
+        if entry['word'] in expressions or tagged or entry.get('readingRestricted') or 'sourceFurigana' in entry:
+            # Compact tuples: spellings and levels are parallel; zero matters.
+            data[entry['id']] = [entry['word'], entry.get('sourceFurigana', entry['furigana']),
+                                  entry['furigana'], [[f['reading'], f['spellings'],
+                                  [f['levels'][w] for w in f['spellings']]] for f in forms], entry['meaning']]
+    return data
 
 
 def render():
     csv_path = ROOT / 'goldfish' / 'jlpt.csv'
-    ids, words = alias_corrections(csv_path, ROOT / 'goldfish' / 'jp.json.gz')
-    def js(data):
-        return json.dumps(data, ensure_ascii=False, separators=(',', ':'))
+    levels = load_levels(csv_path)
+    with gzip.open(ROOT / 'goldfish' / 'jp.json.gz', 'rt', encoding='utf-8') as source:
+        entries = json.load(source)
+    data = entry_overrides(entries, source_expressions(csv_path))
+    def js(value):
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
     return ('// Generated by scripts/build_jlpt_overrides.py from goldfish/jlpt.csv and goldfish/jp.json.gz.\n'
-            '// Candidate form evidence is conservative, not sense-level proof; homophones may be false positives.\n'
-            '// Word fallback is ambiguous for homographs; ID-aware consumers should prefer entry corrections.\n'
-            'export const japaneseLevelExpressionOverrides = ' + js(conflicts(csv_path)) + ';\n'
-            'export const japaneseLevelOverrides = {...japaneseLevelExpressionOverrides};\n'
-            'export const japaneseLevelEntryOverrides = ' + js(ids) + ';\n'
-            'export const japaneseLevelWordOverrides = ' + js(words) + ';\n'
-            '// Compatibility with clients that only inspect the primary-word expression map.\n'
-            'for (const [word, level] of Object.entries(japaneseLevelWordOverrides)) {\n'
-            '  japaneseLevelOverrides[word] = Math.max(japaneseLevelOverrides[word] || 0, level);\n'
-            '}\n')
+            '// Sparse corrections; omitted entries keep their stored levels and forms.\n'
+            '// Matching spelling and reading is not proof of a particular sense.\n'
+            'export const japaneseLevelReadingOverrides = ' + js(levels) + ';\n'
+            'export const japaneseEntryReadingOverrides = ' + js(data) + ';\n')
 
 
 if __name__ == '__main__':

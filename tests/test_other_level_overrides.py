@@ -58,6 +58,9 @@ class OtherLevelOverridesTest(unittest.TestCase):
             self.assertEqual(overrides.old_chinese_levels(path),
                              {'有': 1, '甲': 2, '乙': 7, '丙': 2})
 
+    @unittest.skipUnless(all((builder.RES / name).is_file() for name in (
+        'cedict_1_0_ts_utf-8_mdbg.txt', 'hsk3words.txt', 'kengdic.tsv', 'topik.tsv')),
+        'untracked source dictionaries are not present')
     def test_current_bundle_and_exhaustive_source_comparison(self):
         root = overrides.ROOT
         self.assertEqual((root / 'static/v2/other-level-overrides.js').read_text(encoding='utf-8'),

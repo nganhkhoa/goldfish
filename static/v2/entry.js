@@ -108,6 +108,14 @@ export async function mountEntry(container, api, { lang, id } = {}) {
   } else if (lang === 'jp') {
     addField('Reading', entry.furigana, 'ja');
     addField('Alternative forms and readings', entry.alternatives, 'ja');
+    if (Array.isArray(entry.readingForms)) {
+      const associations = entry.readingForms.flatMap(f =>
+        Array.isArray(f.spellings) ? f.spellings.map(spelling => {
+          const level = Number(f.levels?.[spelling]) || 0;
+          return `${spelling}（${f.reading}）${level ? `: JLPT N${level}` : ''}`;
+        }) : []);
+      addField('Compatible forms and approximate JLPT', associations, 'ja');
+    }
   } else {
     addField('Pronunciation', entry.pronunciation, 'ko');
     addField('Hanja', entry.hanja, 'ko');
@@ -130,7 +138,7 @@ export async function mountEntry(container, api, { lang, id } = {}) {
     detailsSection.append(node('p', lang === 'ko' ? 'Pronunciation and forms unavailable.' : 'Reading and forms unavailable.', 'entry-unavailable'));
   }
   if (lang === 'jp') {
-    detailsSection.append(node('p', 'Alternative forms and readings may not be reliably associated. Source ID collisions may have overwritten an entry.', 'entry-limitation'));
+    detailsSection.append(node('p', Array.isArray(entry.readingForms) ? 'Compatible forms follow JMdict reading restrictions; level tags are approximate and may not distinguish senses. Lessons use the displayed primary reading.' : 'Alternative forms and readings may not be reliably associated for this installed entry.', 'entry-limitation'));
   }
   content.append(detailsSection);
 

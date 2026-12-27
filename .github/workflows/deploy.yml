@@ -41,6 +41,7 @@ jobs:
         run: |
           npm test
           python3 -m unittest discover -s tests -p 'test_build_dictionary.py'
+          python3 -m unittest discover -s tests -p 'test_jlpt_overrides.py'
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5

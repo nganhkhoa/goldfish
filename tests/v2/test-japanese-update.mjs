@@ -89,6 +89,18 @@ assert.deepEqual(await a.loadLearning(), learning);
 a.close(); b.close();
 console.log('Japanese additive update tests passed');
 
+// An old surface-ID entry built with an incompatible first reading is still
+// an exact legacy match for the same JMdict entry, without a duplicate.
+globalThis.indexedDB = new IDBFactory();
+const restricted = createStorage(); await restricted.dictionaryStatus();
+const oldRestricted = {id:'旧語',word:'旧語',furigana:'おつ',meaning:'old'};
+await seed([oldRestricted]);
+body = [{id:'jmdict:99',word:'旧語',furigana:'こう',sourceFurigana:'おつ',meaning:'old'}];
+assert.deepEqual(await restricted.updateJapaneseDictionary(), {added:0,existingIds:0,equivalent:1,total:1});
+assert.deepEqual(await restricted.getEntries('jp'), [oldRestricted]);
+restricted.close();
+
+
 // A record written by another connection while the download is in flight is
 // observed inside the later write transaction, not overwritten or duplicated.
 globalThis.indexedDB = new IDBFactory();

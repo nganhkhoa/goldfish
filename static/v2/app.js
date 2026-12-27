@@ -1,10 +1,11 @@
-import { createStorage } from './storage.js';
+import { presentJapaneseEntry } from './japanese-reading.js?v=20261228-4';
+import { createStorage } from './storage.js?v=20261228-4';
 import { mountSearch } from './search.js';
-import { mountLearn } from './learn.js?v=20261226-4';
-import { japaneseLevelExpressionOverrides, japaneseLevelEntryOverrides, japaneseLevelWordOverrides } from './jlpt-overrides.js?v=20261226-4';
-import { chineseLevelEntryOverrides, chineseLevelWordOverrides, koreanLevelWordOverrides } from './other-level-overrides.js?v=20261226-4';
+import { mountLearn } from './learn.js?v=20261228-4';
+import { japaneseLevelReadingOverrides, japaneseEntryReadingOverrides } from './jlpt-overrides.js?v=20261228-4';
+import { chineseLevelEntryOverrides, chineseLevelWordOverrides, koreanLevelWordOverrides } from './other-level-overrides.js?v=20261228-4';
 import { mountReader } from './reader.js';
-import { mountEntry } from './entry.js';
+import { mountEntry } from './entry.js?v=20261228-4';
 import { mountNotebook } from './notebook.js';
 
 const store = createStorage();
@@ -51,7 +52,13 @@ function navigate(url) {
   if (!mayNavigate()) return;
   history.pushState(null, '', url); applyRoute(); render();
 }
-const api = { ...store, levelCorrections: { japaneseLevelExpressionOverrides, japaneseLevelEntryOverrides, japaneseLevelWordOverrides, chineseLevelEntryOverrides, chineseLevelWordOverrides, koreanLevelWordOverrides }, language: () => language, escape: esc, entryUrl, notify: text => { notice.textContent = text; },
+// Present known JMdict reading restrictions without rewriting IndexedDB.
+async function getEntries(lang) {
+  const entries = await store.getEntries(lang);
+  if (lang !== 'jp' && lang !== 'ja') return entries;
+  return entries.map(e => presentJapaneseEntry(e, japaneseEntryReadingOverrides));
+}
+const api = { ...store, getEntries, levelCorrections: { japaneseLevelReadingOverrides, japaneseEntryReadingOverrides, chineseLevelEntryOverrides, chineseLevelWordOverrides, koreanLevelWordOverrides }, language: () => language, escape: esc, entryUrl, notify: text => { notice.textContent = text; },
   setSearchQuery: query => { if (view !== 'search') return; searchQuery = query; history.replaceState(null, '', routeUrl('search', language, null, query)); currentUrl = location.href; } };
 // Learning backup has its own explicit controls; never silently start Drive sync.
 delete api.syncLearning;

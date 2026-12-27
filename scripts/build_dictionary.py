@@ -4,9 +4,15 @@ import csv, gzip, hashlib, json, re
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
+try:
+    from .jlpt_levels import load_levels as load_jlpt_levels, entry_level
+except ImportError:
+    from jlpt_levels import load_levels as load_jlpt_levels, entry_level
+
 ROOT = Path(__file__).resolve().parents[1]
 RES = ROOT / "resources"
 OUT = ROOT / "goldfish"
+JLPT_CSV = ROOT / "goldfish" / "jlpt.csv"
 
 
 def stable_id(lang, *parts):
@@ -81,18 +87,9 @@ def chinese():
 
 
 def japanese():
-    # The CSV classifies expressions, not individual JMdict entries or senses.
-    # For conflicting tags, choose the most beginner level (largest number).
-    levels = {}
-    with (RES / "jlpt.csv").open(encoding="utf-8-sig", newline="") as f:
-        for row in csv.DictReader(f):
-            expression = (row.get("expression") or "").strip()
-            tags = row.get("tags") or ""
-            # The source uses both JLPT_1..JLPT_5 and JLPT_N1..JLPT_N5.
-            matches = re.findall(r"\bJLPT_(?:N)?([1-5])\b", tags)
-            if expression and matches:
-                levels[expression] = max(levels.get(expression, 0),
-                                         *(int(level) for level in matches))
+    # Levels belong to written expression + displayed reading, not spelling
+    # alone. Alternate readings must not change the displayed card's level.
+    levels = load_jlpt_levels(JLPT_CSV)
     # Surface forms are not unique. JMdict's ent_seq identifies each entry
     # independently of its spellings, readings, glosses, and source order.
     # This changes the old surface-form IDs; consumers need a migration.
@@ -101,7 +98,8 @@ def japanese():
     for event, entry in ET.iterparse(RES / "JMdict", events=("end",)):
         if entry.tag != "entry": continue
         words = [x.text for x in entry.findall("./k_ele/keb") if x.text]
-        readings = [x.text for x in entry.findall("./r_ele/reb") if x.text]
+        elements = [r for r in entry.findall("./r_ele") if r.findtext("reb")]
+        readings = [r.findtext("reb") for r in elements]
         word = words[0] if words else (readings[0] if readings else "")
         if not word: entry.clear(); continue
         seq = (entry.findtext("ent_seq") or "").strip()
@@ -111,6 +109,67 @@ def japanese():
         if entry_id in seen_ids:
             raise ValueError(f"Duplicate JMdict ent_seq: {seq}")
         seen_ids.add(entry_id)
+
+        # A kana-only sense must explicitly include this reading and spelling
+        # when it has stagr/stagk restrictions. It is evidence of a kana form,
+        # not proof that the CSV and JMdict senses have the same meaning.
+        def kana_sense(spelling, reading):
+            for sense in entry.findall("./sense"):
+                misc = [x.text or '' for x in sense.findall('misc')]
+                if not any('word usually written using kana alone' in x for x in misc):
+                    continue
+                rs = [x.text for x in sense.findall('stagr')]
+                ks = [x.text for x in sense.findall('stagk')]
+                if (not rs or reading in rs) and (not ks or spelling in ks):
+                    return True
+            return False
+
+        def suru_sense(spelling, reading):
+            # JMdict omits repeated POS on later senses; inherit the last one.
+            pos = []
+            for sense in entry.findall('./sense'):
+                explicit = [x.text or '' for x in sense.findall('pos')]
+                if explicit:
+                    pos = explicit
+                rs = [x.text for x in sense.findall('stagr')]
+                ks = [x.text for x in sense.findall('stagk')]
+                if (not rs or reading in rs) and (not ks or spelling in ks) and any(
+                    'takes the aux. verb suru' in p for p in pos
+                ):
+                    return True
+            return False
+
+        forms = []
+        for r in elements:
+            reading = r.findtext('reb')
+            restrictions = [x.text for x in r.findall('re_restr')]
+            compatible = [] if r.find('re_nokanji') is not None else [w for w in words if not restrictions or w in restrictions]
+            # A no-kanji entry is itself written in its reading.
+            if not words:
+                compatible = [reading]
+            if r.find('re_nokanji') is not None or any(kana_sense(w, reading) for w in compatible):
+                if reading not in compatible:
+                    compatible.append(reading)
+            by_word = {}
+            kana_words = [w for w in compatible if kana_sense(w, reading)]
+            suru_words = [w for w in compatible if suru_sense(w, reading)]
+            for spelling in compatible:
+                direct = entry_level(levels, spelling, reading, suru=spelling in suru_words)
+                kana = entry_level(levels, reading, reading) if spelling in kana_words else 0
+                by_word[spelling] = max(direct, kana)
+            form = {'reading': reading, 'spellings': compatible, 'levels': by_word}
+            if kana_words: form['kanaSpellings'] = kana_words
+            if suru_words: form['suruSpellings'] = suru_words
+            forms.append(form)
+        def valid_primary(r):
+            if not words:
+                return r.findtext('reb') == word
+            if r.find('re_nokanji') is not None:
+                return False
+            restrictions = [x.text for x in r.findall('re_restr')]
+            return not restrictions or word in restrictions
+        eligible = [f for r, f in zip(elements, forms) if valid_primary(r)]
+        displayed = eligible[0]['reading'] if eligible else ''
         # Only English glosses (unmarked glosses default to English in JMdict).
         english_glosses = []
         for gloss in entry.findall("./sense/gloss"):
@@ -118,11 +177,19 @@ def japanese():
             text = (gloss.text or "").strip()
             if text and (language is None or language == "eng"):
                 english_glosses.append(text)
-        records.append({"id": entry_id, "word": word,
-                        "furigana": readings[0] if readings else "",
-                        "alternatives": words[1:] + readings[1:],
-                        "meaning": "; ".join(english_glosses),
-                        "jlpt": levels.get(word, 0)})
+        record = {"id": entry_id, "word": word, "furigana": displayed,
+                  "alternatives": words[1:] + [r for i, r in enumerate(readings)
+                                                if not (eligible and i == forms.index(eligible[0]))],
+                  "meaning": "; ".join(english_glosses),
+                  "jlpt": eligible[0]['levels'][word] if eligible else 0,
+                  "readingForms": forms}
+        # Needed to identify older records built with the first (possibly
+        # incompatible) reading without altering their persisted content.
+        if any(r.find('re_nokanji') is not None or r.find('re_restr') is not None for r in elements):
+            record['readingRestricted'] = True
+        if readings and readings[0] != displayed:
+            record['sourceFurigana'] = readings[0]
+        records.append(record)
         entry.clear()
     return records
 
@@ -156,10 +223,32 @@ def korean():
     return records
 
 
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def japanese_manifest(target):
+    # The uncompressed digest is reproducible even though gzip timestamps vary.
+    with gzip.open(target, 'rb') as source:
+        data_hash = hashlib.sha256(source.read()).hexdigest()
+    return {'version': 1, 'jmdict_sha256': sha256_file(RES / 'JMdict'),
+            'jlpt_csv_sha256': sha256_file(JLPT_CSV),
+            'builder_sha256': sha256_file(Path(__file__)),
+            'jlpt_levels_sha256': sha256_file(ROOT / 'scripts' / 'jlpt_levels.py'),
+            'dictionary_json_sha256': data_hash}
+
+
 def write(lang, records):
     target = OUT / f"{lang}.json.gz"
     with gzip.open(target, "wt", encoding="utf-8", compresslevel=9) as f:
         json.dump(records, f, ensure_ascii=False, separators=(",", ":"))
+    if lang == 'jp':
+        (OUT / 'jp-manifest.json').write_text(
+            json.dumps(japanese_manifest(target), indent=2, sort_keys=True) + '\n', encoding='utf-8')
     print(lang, len(records), target, target.stat().st_size // 1024, "KiB")
 
 if __name__ == "__main__":

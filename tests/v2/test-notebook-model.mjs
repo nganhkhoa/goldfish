@@ -92,6 +92,56 @@ test('level notebooks derive deterministic sets and keep per-level skips without
   await assert.rejects(a.getLevelNotebook('jp', 5, { setSize: 0 }), e => e.code === 'INVALID_SET_SIZE');
 });
 
+test('Japanese level notebooks use exact displayed-reading evidence without modifying installed records', async () => {
+  const src = await readFile(new URL('../../static/v2/jlpt-overrides.js', import.meta.url), 'utf8');
+  const corrections = await import('data:text/javascript;base64,' + Buffer.from(src).toString('base64'));
+  const items = [
+    {id:'jmdict:1584920',meaning:corrections.japaneseEntryReadingOverrides['jmdict:1584920'][4],word:'予言',furigana:'よげん',jlpt:1},
+    {id:'jmdict:2826481',meaning:corrections.japaneseEntryReadingOverrides['jmdict:2826481'][4],word:'予言',furigana:'かねごと',jlpt:1},
+    {id:'legacy-kane',word:'予言',furigana:'かねごと',jlpt:1},
+    {id:'legacy-yogen',word:'予言',furigana:'よげん',jlpt:0},
+    {id:'unknown-reading',word:'予言',furigana:'',jlpt:1},
+    {id:'unrelated',word:'別語',furigana:'よげん',jlpt:1},
+    {id:'jmdict:1217070',meaning:corrections.japaneseEntryReadingOverrides['jmdict:1217070'][4],word:'玩具',furigana:'おもちゃ',jlpt:1},
+    {id:'jmdict:2863107',meaning:corrections.japaneseEntryReadingOverrides['jmdict:2863107'][4],word:'玩具',furigana:'がんぐ',jlpt:1},
+    {id:'jmdict:1527110',meaning:corrections.japaneseEntryReadingOverrides['jmdict:1527110'][4],word:'未だ',furigana:'まだ',jlpt:1},
+    {id:'legacy-megane',word:'眼鏡',furigana:'メガネ',jlpt:1},
+    {id:'legacy-hankaku',word:'眼鏡',furigana:'ﾒｶﾞﾈ',jlpt:1},
+    {id:'legacy-gankyo',word:'眼鏡',furigana:'がんきょう',jlpt:5},
+    {id:'jmdict:1154860',meaning:corrections.japaneseEntryReadingOverrides['jmdict:1154860'][4],word:'案内',furigana:'あんない',jlpt:0},
+    {id:'legacy-annai',word:'案内',furigana:'あんない',jlpt:1},
+    {id:'custom-annai',word:'案内',furigana:'あんない',jlpt:0},
+    {id:'jmdict:not-in-overlay',word:'特別な語',furigana:'とくべつ',alternatives:['べつ'],jlpt:3}
+  ];
+  const db = await new Promise((resolve, reject) => {const r=indexedDB.open('Dictionary');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+  await new Promise((resolve,reject)=>{const tx=db.transaction('jp','readwrite');for(const e of items)tx.objectStore('jp').put(e);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});
+  db.close();
+  const before = structuredClone(await a.getEntries('jp'));
+  const profileBefore = structuredClone(await a.loadLearning());
+  const result = await a.getLevelNotebook('jp',1,{corrections});
+  const ids = result.sets.flatMap(s=>s.entries.map(e=>e.wordId));
+  for (const id of ['jmdict:1584920','legacy-yogen','unknown-reading','unrelated']) assert.ok(ids.includes(id), id);
+  for (const id of ['jmdict:2826481','legacy-kane']) assert.ok(!ids.includes(id), id);
+  assert.ok(ids.includes('jmdict:2863107'));
+  assert.ok(!ids.includes('jmdict:1217070'));
+  assert.ok(!ids.includes('jmdict:1527110'));
+  const n3 = (await a.getLevelNotebook('jp',3,{corrections})).sets.flatMap(s=>s.entries.map(e=>e.wordId));
+  assert.ok(n3.includes('jmdict:not-in-overlay'));
+  const n4 = (await a.getLevelNotebook('jp',4,{corrections})).sets.flatMap(s=>s.entries.map(e=>e.wordId));
+  const n5 = (await a.getLevelNotebook('jp',5,{corrections})).sets.flatMap(s=>s.entries.map(e=>e.wordId));
+  assert.ok(n4.includes('jmdict:1217070'));
+  assert.ok(n4.includes('jmdict:1154860'));
+  assert.ok(!n4.includes('legacy-annai'));
+  assert.ok(!n4.includes('custom-annai'));
+  assert.ok(ids.includes('legacy-annai'));
+  assert.ok(!n5.includes('legacy-gankyo'));
+  assert.ok(n5.includes('legacy-megane'));
+  assert.ok(n5.includes('legacy-hankaku'));
+  assert.ok(n5.includes('jmdict:1527110'));
+  assert.deepEqual(await a.getEntries('jp'), before);
+  assert.deepEqual(await a.loadLearning(), profileBefore);
+});
+
 test('notebook mutations advance learning generation and fail closed on future schemas', async () => {
   const before = await a.loadLearningWithVersion();
   await b.createNotebook('Words');

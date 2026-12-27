@@ -8,12 +8,12 @@ from scripts import build_dictionary
 
 
 class JapaneseDictionaryTest(unittest.TestCase):
-    def generate(self, entries, jlpt_csv='expression,tags\n素性,JLPT_N2\nかな,JLPT_3\n'):
+    def generate(self, entries, jlpt_csv='expression,reading,tags\n素性,すじょう,JLPT_N2\n素性,そせい,JLPT_N2\nかな,かな,JLPT_3\n'):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)
             (path / 'JMdict').write_text('<JMdict>' + entries + '</JMdict>', encoding='utf-8')
             (path / 'jlpt.csv').write_text(jlpt_csv, encoding='utf-8')
-            with patch.object(build_dictionary, 'RES', path):
+            with patch.object(build_dictionary, 'RES', path), patch.object(build_dictionary, 'JLPT_CSV', path / 'jlpt.csv'):
                 return build_dictionary.japanese()
 
     def test_homographs_remain_distinct_and_ids_survive_reordering(self):
@@ -27,7 +27,7 @@ class JapaneseDictionaryTest(unittest.TestCase):
         kana = '''<entry><ent_seq>103</ent_seq><r_ele><reb>かな</reb></r_ele>
           <sense><gloss>kana</gloss></sense></entry>'''
         result = self.generate(sujou + sosei + kana)
-        self.assertEqual(result, [
+        self.assertEqual([{k: v for k, v in r.items() if k != 'readingForms'} for r in result], [
             {'id': 'jmdict:1397290', 'word': '素性', 'furigana': 'すじょう',
              'alternatives': ['素姓', 'すじょー'], 'meaning': 'origin', 'jlpt': 2},
             {'id': 'jmdict:2850177', 'word': '素性', 'furigana': 'そせい',
@@ -50,19 +50,89 @@ class JapaneseDictionaryTest(unittest.TestCase):
           <entry><ent_seq>3</ent_seq><r_ele><reb>別</reb></r_ele></entry>
           <entry><ent_seq>4</ent_seq><r_ele><reb>未分類</reb></r_ele></entry>'''
         rows = [
-            'バス,JLPT_1 JLPT_5 JLPT_N5',
-            'バス,JLPT_N2',
-            '別,JLPT_N3 JLPT_2',
-            '別,JLPT_4 JLPT_N1',
-            '未分類,JLPT_6 JLPT_N0',
-            'バス,',
+            'バス,バス,JLPT_1 JLPT_5 JLPT_N5',
+            'バス,バス,JLPT_N2',
+            '別,別,JLPT_N3 JLPT_2',
+            '別,別,JLPT_4 JLPT_N1',
+            '未分類,未分類,JLPT_6 JLPT_N0',
+            'バス,バス,',
         ]
         for ordered_rows in (rows, list(reversed(rows))):
             with self.subTest(rows=ordered_rows):
-                csv_text = 'expression,tags\n' + '\n'.join(ordered_rows) + '\n'
+                csv_text = 'expression,reading,tags\n' + '\n'.join(ordered_rows) + '\n'
                 result = self.generate(entries, csv_text)
                 # The shared surface-form level does not distinguish senses.
                 self.assertEqual([r['jlpt'] for r in result], [5, 5, 4, 0])
+
+    def test_reading_specific_levels_and_alternatives_do_not_leak(self):
+        entries = '''<entry><ent_seq>1</ent_seq><k_ele><keb>予言</keb></k_ele>
+          <r_ele><reb>よげん</reb></r_ele></entry>
+          <entry><ent_seq>2</ent_seq><k_ele><keb>予言</keb></k_ele>
+          <k_ele><keb>兼言</keb></k_ele><r_ele><reb>かねごと</reb></r_ele>
+          <r_ele><reb>よげん</reb></r_ele></entry>
+          <entry><ent_seq>3</ent_seq><k_ele><keb>予言</keb></k_ele>
+          <r_ele><reb>べつ</reb></r_ele></entry>
+          <entry><ent_seq>4</ent_seq><k_ele><keb>別語</keb></k_ele>
+          <r_ele><reb>よげん</reb></r_ele></entry>'''
+        csv = 'expression,reading,tags\n予言,よげん,JLPT_N1\n予言,べつ,JLPT_N4\n'
+        result = self.generate(entries, csv)
+        self.assertEqual([r['jlpt'] for r in result], [1, 0, 4, 0])
+        self.assertEqual(result[1]['alternatives'], ['兼言', 'よげん'])
+        self.assertEqual(result[1]['furigana'], 'かねごと')
+
+    def test_jmdict_reading_restrictions_and_kana_senses(self):
+        entries = '''<entry><ent_seq>1</ent_seq><k_ele><keb>甲</keb></k_ele>
+          <k_ele><keb>乙</keb></k_ele>
+          <r_ele><reb>おつ</reb><re_restr>乙</re_restr></r_ele>
+          <r_ele><reb>こう</reb><re_restr>甲</re_restr></r_ele>
+          <r_ele><reb>こうべつ</reb><re_restr>甲</re_restr></r_ele>
+          <r_ele><reb>かなのみ</reb><re_nokanji/></r_ele>
+          <sense><misc>word usually written using kana alone</misc><stagr>こうべつ</stagr><stagk>甲</stagk></sense></entry>
+          <entry><ent_seq>2</ent_seq><k_ele><keb>別物</keb></k_ele>
+          <r_ele><reb>こうべつ</reb></r_ele></entry>'''
+        csv = ('expression,reading,tags\n甲,おつ,JLPT_N5\n甲,こう,JLPT_N1\n'
+               '乙,おつ,JLPT_N3\nこうべつ,こうべつ,JLPT_N4\nかなのみ,かなのみ,JLPT_N2\n')
+        first, other = self.generate(entries, csv)
+        self.assertEqual((first['word'], first['furigana'], first['jlpt']), ('甲', 'こう', 1))
+        self.assertEqual(first['sourceFurigana'], 'おつ')
+        self.assertEqual(first['alternatives'], ['乙', 'おつ', 'こうべつ', 'かなのみ'])
+        by_reading = {f['reading']: f for f in first['readingForms']}
+        self.assertEqual(by_reading['おつ']['levels'], {'乙': 3})
+        self.assertEqual(by_reading['こう']['levels'], {'甲': 1})
+        self.assertEqual(by_reading['こうべつ']['levels']['甲'], 4)
+        self.assertNotIn('甲', by_reading['かなのみ']['spellings'])
+        self.assertEqual(by_reading['かなのみ']['levels']['かなのみ'], 2)
+        self.assertEqual(other['jlpt'], 0)  # same sound, no kana-sense evidence
+
+    def test_kana_only_entry_keeps_each_reading_as_its_own_form(self):
+        entries = '''<entry><ent_seq>1</ent_seq><r_ele><reb>かな</reb></r_ele>
+          <r_ele><reb>カナ</reb></r_ele></entry>'''
+        result = self.generate(entries, 'expression,reading,tags\nかな,かな,JLPT_N5\nカナ,カナ,JLPT_N3\n')[0]
+        self.assertEqual((result['word'], result['furigana'], result['jlpt']), ('かな', 'かな', 5))
+        self.assertEqual(result['readingForms'][1]['levels'], {'カナ': 3})
+
+    def test_suru_suffix_requires_matching_sense_and_restrictions(self):
+        entries = '''<entry><ent_seq>1</ent_seq><k_ele><keb>案内</keb></k_ele>
+          <r_ele><reb>あんない</reb></r_ele><r_ele><reb>あない</reb></r_ele>
+          <sense><stagr>あんない</stagr><pos>noun or participle which takes the aux. verb suru</pos></sense></entry>
+          <entry><ent_seq>2</ent_seq><k_ele><keb>案内</keb></k_ele>
+          <r_ele><reb>あんない</reb></r_ele><sense><pos>noun (common)</pos></sense></entry>
+          <entry><ent_seq>3</ent_seq><k_ele><keb>案内する</keb></k_ele>
+          <r_ele><reb>あんない</reb></r_ele>
+          <sense><pos>noun or participle which takes the aux. verb suru</pos></sense></entry>'''
+        csv = 'expression,reading,tags\n案内,あんないする,JLPT_N4\n案内する,あんないする,JLPT_N3\n'
+        one, two, three = self.generate(entries, csv)
+        self.assertEqual(one['jlpt'], 4)
+        self.assertEqual(one['readingForms'][1]['levels']['案内'], 0)
+        self.assertEqual(two['jlpt'], 0)
+        self.assertEqual(three['jlpt'], 0)  # spelling itself contains する
+
+    def test_no_compatible_reading_is_not_misrepresented(self):
+        entries = '''<entry><ent_seq>1</ent_seq><k_ele><keb>甲</keb></k_ele>
+          <k_ele><keb>乙</keb></k_ele><r_ele><reb>おつ</reb><re_restr>乙</re_restr></r_ele></entry>'''
+        result = self.generate(entries, 'expression,reading,tags\n甲,おつ,JLPT_N1\n')[0]
+        self.assertEqual((result['furigana'], result['jlpt']), ('', 0))
+        self.assertEqual(result['sourceFurigana'], 'おつ')
 
     def test_invalid_or_duplicate_sequence_fails_instead_of_overwriting(self):
         for seq in ('', '<ent_seq>abc</ent_seq>', '<ent_seq>01</ent_seq>'):

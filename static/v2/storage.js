@@ -412,7 +412,8 @@ export function createStorage(options = {}) {
         const signature = JSON.stringify([record.word, record.furigana, record.meaning]);
         // One legacy row can represent at most one JMdict entry, even when
         // multiple distinct entries happen to have identical display fields.
-        if (legacy.delete(signature)) { equivalent++; continue; }
+        const originalSignature = record.sourceFurigana == null ? null : JSON.stringify([record.word, record.sourceFurigana, record.meaning]);
+        if (legacy.delete(signature) || (originalSignature && legacy.delete(originalSignature))) { equivalent++; continue; }
         store.add(record); added++;
       }
       await done;
@@ -594,10 +595,28 @@ export function createStorage(options = {}) {
       const stored = Number(e[lang === 'cn' ? 'hsk' : lang === 'jp' ? 'jlpt' : 'topik']) || 0;
       const word = String((lang === 'cn' ? e.simplified : e.word) || '').trim(), id = String(e.id);
       if (lang === 'jp') {
-        if (!stored) return 0;
-        const exp = corrections.japaneseLevelExpressionOverrides, ent = corrections.japaneseLevelEntryOverrides, words = corrections.japaneseLevelWordOverrides;
-        const alias = id.startsWith('jmdict:') ? (has(ent, id) ? ent[id] : 0) : (has(words, word) ? words[word] : 0);
-        return Math.max(stored, has(exp, word) ? exp[word] : 0, alias);
+        const entry = corrections.japaneseEntryReadingOverrides?.[id];
+        const currentReading = String(e.furigana || '').trim();
+        if (entry && entry[0] === word && entry[4] === e.meaning && (entry[1] === currentReading || entry[2] === currentReading)) {
+          const display = currentReading === entry[1] ? entry[2] : currentReading;
+          const form = entry[3].find(f => f[0] === display);
+          const index = form ? form[1].indexOf(word) : -1;
+          return index < 0 ? 0 : form[2][index];
+        }
+        if (corrections.japaneseEntryReadingOverrides && id.startsWith('jmdict:')) return stored;
+        const table = corrections.japaneseLevelReadingOverrides;
+        const readings = has(table, word) ? table[word] : null;
+        let reading = String(e.furigana || '').trim();
+        // Only fold kana-only readings; never normalize the written expression.
+        if (/^[\u3041-\u3096\u3099\u309a\u30a1-\u30fa\u30fc\uff66-\uff9f]+$/u.test(reading)) {
+          reading = reading.normalize('NFKC').replace(/[\u30a1-\u30f6]/gu, c => String.fromCodePoint(c.codePointAt(0) - 0x60)).normalize('NFC');
+        }
+        if (!readings || !reading) return stored;
+        if (has(readings, reading)) return readings[reading];
+        // Legacy entries lack JMdict POS evidence. Do not guess whether this is a
+        // suru-verb or erase an existing level merely because the CSV adds する.
+        if (!word.endsWith('する') && has(readings, reading + 'する')) return stored;
+        return 0;
       }
       if (lang === 'cn') {
         if (has(corrections.chineseLevelEntryOverrides, id)) return corrections.chineseLevelEntryOverrides[id];
