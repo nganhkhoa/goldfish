@@ -1,4 +1,4 @@
-import { openNotebookPicker } from './search.js';
+import { markedPinyin, openNotebookPicker } from './search.js';
 
 // Standalone dictionary entry view. The host owns routing and dictionary setup.
 const languages = { cn: 'Chinese', jp: 'Japanese', ko: 'Korean' };
@@ -66,7 +66,10 @@ export async function mountEntry(container, api, { lang, id } = {}) {
   const title = node('h1', headword || 'Headword unavailable', 'entry-headword');
   if (headword) title.lang = languageTags[lang];
   const heroMeaning = meaning.length > 100 ? `${meaning.slice(0, 97).trimEnd()}…` : meaning;
-  hero.append(title, node('p', heroMeaning || 'Meaning unavailable.', 'entry-hero-meaning'));
+  hero.append(title);
+  const pinyin = lang === 'cn' ? markedPinyin(text(entry.pinyin)) : '';
+  if (pinyin) hero.append(node('p', pinyin, 'entry-hero-reading'));
+  hero.append(node('p', heroMeaning || 'Meaning unavailable.', 'entry-hero-meaning'));
 
   const actions = node('div', null, 'entry-actions');
   const save = node('button', 'Save to notebook', 'entry-save');
@@ -99,7 +102,7 @@ export async function mountEntry(container, api, { lang, id } = {}) {
     if (value) fields.push({ label, value, language });
   };
   if (lang === 'cn') {
-    addField('Pinyin', entry.pinyin);
+    addField('Pinyin', pinyin);
     const traditional = text(entry.traditional);
     if (traditional && traditional !== headword) addField('Traditional', traditional, 'zh-Hant');
   } else if (lang === 'jp') {

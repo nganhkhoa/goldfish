@@ -12,6 +12,30 @@ const normalize = value => String(value ?? '').normalize('NFKC').toLowerCase().t
 const pinyinKey = value => normalize(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/u:/g, 'u').replace(/v/g, 'u').replace(/[0-9\s'’\-·]/g, '');
 const yieldToBrowser = () => new Promise(resolve => setTimeout(resolve, 0));
 
+// Display numbered dictionary pinyin with tone marks, without modifying the data.
+// Keep the same vowel precedence and neutral-tone handling as notebook pinyin.
+export function markedPinyin(value) {
+  const tones = { a: 'āáǎà', e: 'ēéěè', i: 'īíǐì', o: 'ōóǒò', u: 'ūúǔù', ü: 'ǖǘǚǜ' };
+  return String(value ?? '').replace(/([a-züv]+(?:[:][a-züv]*)?)([1-5])/gi, (_, raw, digit) => {
+    let syllable = raw.replace(/u:|v/gi, m => m[0] === m[0].toUpperCase() ? 'Ü' : 'ü');
+    const tone = Number(digit), lower = syllable.toLowerCase();
+    if (tone < 5) {
+      let index = lower.indexOf('a');
+      if (index < 0) index = lower.indexOf('e');
+      if (index < 0) index = lower.indexOf('ou');
+      if (index < 0) for (let i = lower.length - 1; i >= 0; i--) { if (tones[lower[i]]) { index = i; break; } }
+      if (index >= 0) {
+        const vowel = syllable[index], mark = tones[lower[index]][tone - 1];
+        syllable = syllable.slice(0, index) + (vowel === vowel.toUpperCase() ? mark.toUpperCase() : mark) + syllable.slice(index + 1);
+      } else {
+        const index = lower.search(/[mn]/);
+        if (index >= 0) syllable = (syllable.slice(0, index + 1) + ['\u0304', '\u0301', '\u030c', '\u0300'][tone - 1] + syllable.slice(index + 1)).normalize('NFC');
+      }
+    }
+    return syllable;
+  });
+}
+
 function parseQuery(raw) {
   const input = Array.from(String(raw).trim());
   if (input.length > MAX_PATTERN) throw new Error(`Search is too long (maximum ${MAX_PATTERN} characters).`);
@@ -248,7 +272,7 @@ export async function mountSearch(container, api) {
     status.textContent = results.length ? `Results for “${submitted}”: ${start + 1}–${start + rows.length} of ${results.length} matches.` : `No results for “${submitted}”. Try another spelling or search English meanings.`;
     list.innerHTML = rows.map(({ entry }, offset) => {
       const word = headword(entry, lang);
-      const reading = lang === 'cn' ? entry.pinyin : lang === 'jp' ? entry.furigana : entry.pronunciation;
+      const reading = lang === 'cn' ? markedPinyin(entry.pinyin) : lang === 'jp' ? entry.furigana : entry.pronunciation;
       const variant = lang === 'cn' ? (entry.traditional !== entry.simplified ? entry.traditional : '') : lang === 'ko' ? entry.hanja : (Array.isArray(entry.alternatives) ? entry.alternatives.join('、') : entry.alternatives);
       const isSaved = saved.has(entry.id) ? saved.get(entry.id) : !!entry.isSaved;
       const disabled = saving.has(entry.id) || entry.id == null;

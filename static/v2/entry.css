@@ -36,6 +36,13 @@
 #content .entry-view .entry-headword[lang=zh-Hans] { font-family: 'Kaiti SC', KaiTi, STKaiti, 'Noto Serif SC', serif; }
 #content .entry-view .entry-headword[lang=ja] { font-family: 'Hiragino Mincho ProN', 'Yu Mincho', 'Noto Serif JP', serif; }
 #content .entry-view .entry-headword[lang=ko] { font-family: 'Noto Serif KR', Batang, serif; }
+.entry-hero-reading {
+  margin: .35rem auto 0;
+  color: #f0dcf6;
+  font-family: 'Noto Sans', Arial, sans-serif;
+  font-size: clamp(1.1rem, 2.5vw, 1.4rem);
+  overflow-wrap: anywhere;
+}
 .entry-hero-meaning {
   max-width: 38rem;
   margin: .65rem auto 0;

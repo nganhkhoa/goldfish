@@ -123,3 +123,46 @@ test('entry reflects partial Saved words success and allows notebook retry', asy
   assert.match(root.querySelector('.entry-save-status').textContent, /Saved to Partial test and Saved words/);
   cleanup(); store.close();
 });
+
+test('Chinese entry puts marked pinyin directly after the headword and in details', async () => {
+  const entry = { id: 42, simplified: '你好', traditional: '妳好', pinyin: 'ni3 hao3 ma5', meaning: 'hello' };
+  const root = new FakeNode('div');
+  const cleanup = await mountEntry(root, { getEntries: async () => [entry], isSaved: async () => false }, { lang: 'cn', id: 42 });
+  const hero = root.querySelector('.entry-hero');
+  const titleIndex = hero.children.findIndex(n => n.classList.contains('entry-headword'));
+  assert.equal(hero.children[titleIndex].textContent, '你好');
+  assert.equal(hero.children[titleIndex + 1].className, 'entry-hero-reading');
+  assert.equal(hero.children[titleIndex + 1].textContent, 'nǐ hǎo ma');
+  assert.equal(hero.children[titleIndex + 2].className, 'entry-hero-meaning');
+  const pinyinField = root.querySelectorAll('.entry-field').find(row => row.children[0].textContent === 'Pinyin');
+  assert.equal(pinyinField.children[1].textContent, 'nǐ hǎo ma');
+  assert.doesNotMatch(hero.textContent + pinyinField.textContent, /ni3|hao3|ma5/);
+  assert.equal(entry.pinyin, 'ni3 hao3 ma5', 'display must not mutate dictionary data');
+  cleanup();
+});
+
+test('missing Chinese pinyin omits the hero reading and detail field', async () => {
+  const root = new FakeNode('div');
+  const cleanup = await mountEntry(root, { getEntries: async () => [{ id: 1, simplified: '字', pinyin: '  ', meaning: 'character' }], isSaved: async () => false }, { lang: 'cn', id: 1 });
+  assert.equal(root.querySelector('.entry-hero-reading'), null);
+  assert.equal(root.querySelectorAll('.entry-field').find(row => row.children[0].textContent === 'Pinyin'), undefined);
+  assert.equal(root.querySelector('.entry-unavailable').textContent, 'Reading and forms unavailable.');
+  cleanup();
+});
+
+for (const [lang, entry, label, reading] of [
+  ['jp', { id: 1, word: '日本', furigana: 'にほん', meaning: 'Japan', pinyin: 'ni3' }, 'Reading', 'にほん'],
+  ['ko', { id: 1, word: '한국', pronunciation: '한ː국', meaning: 'Korea', pinyin: 'han2' }, 'Pronunciation', '한ː국']
+]) {
+  test(`${lang} entry keeps its existing reading details without a Chinese hero reading`, async () => {
+    const root = new FakeNode('div');
+    const cleanup = await mountEntry(root, { getEntries: async () => [entry], isSaved: async () => false }, { lang, id: 1 });
+    const hero = root.querySelector('.entry-hero');
+    assert.equal(hero.querySelector('.entry-hero-reading'), null);
+    const titleIndex = hero.children.findIndex(n => n.classList.contains('entry-headword'));
+    assert.equal(hero.children[titleIndex + 1].className, 'entry-hero-meaning');
+    const field = root.querySelectorAll('.entry-field').find(row => row.children[0].textContent === label);
+    assert.equal(field.children[1].textContent, reading);
+    cleanup();
+  });
+}
