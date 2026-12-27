@@ -32,7 +32,7 @@ function readRoute() {
   try {
     if (pieces[1] === 'entry' && pieces.length === 4) return { view: 'entry', lang: decodeURIComponent(pieces[2]), id: decodeURIComponent(pieces[3]) };
     const next = pieces[1];
-    if (!['search', 'learn', 'reader', 'notebook', 'backup'].includes(next) || pieces.length !== 2) return { view: 'search', lang: language, query: '' };
+    if (!['search', 'learn', 'reader', 'notebook', 'backup', 'settings'].includes(next) || pieces.length !== 2) return { view: 'search', lang: language, query: '' };
     const params = new URLSearchParams(query);
     return { view: next, lang: ['cn','jp','ko'].includes(params.get('lang')) ? params.get('lang') : language, query: params.get('q') || '' };
   } catch (_) { return { view: 'search', lang: language, query: '' }; }
@@ -72,7 +72,8 @@ async function render() {
   cleanup?.(); cleanup = null; notice.textContent = ''; setControls();
   const node = document.createElement('div'); content.replaceChildren(node);
   if (view === 'backup') { mountBackup(node); return; }
-  if (!ready && view !== 'notebook') { node.innerHTML = '<p>Install the dictionaries above to begin.</p>'; return; }
+  if (view === 'settings') { await mountSettings(node); return; }
+  if (!ready && view !== 'notebook') { node.innerHTML = '<p>Install the dictionaries in Settings to begin.</p>'; return; }
   try {
     api.searchQuery = searchQuery;
     const unmount = view === 'entry' ? await mountEntry(node, api, { lang: readRoute().lang, id: entryId }) : await ({ search: mountSearch, learn: mountLearn, reader: mountReader, notebook: mountNotebook })[view](node, api);
@@ -80,38 +81,56 @@ async function render() {
     cleanup = typeof unmount === 'function' ? unmount : null;
   } catch (error) { if (generation === mountGeneration) node.textContent = `Unable to open this view: ${error.message || error}`; }
 }
+let dictionaryBusy = false;
 async function checkDictionaries() {
   try {
     const status = await store.dictionaryStatus(); ready = status.ready;
-    setup.hidden = ready && !status.counts.jp;
-    setup.innerHTML = `${!ready ? `<section class="setup"><h2>Set up your dictionaries</h2><p>Download the Chinese, Japanese and Korean dictionaries into this browser. Existing dictionary and notebook data will be preserved. Downloads require network access and browser storage.</p><p>Installed entries: Chinese ${status.counts.cn}, Japanese ${status.counts.jp}, Korean ${status.counts.ko}.</p><button id="install" type="button">Install dictionaries</button><p id="install-status" role="status"></p></section>` : ''}
-      ${status.counts.jp ? `<details class="setup"><summary>Japanese dictionary update</summary><p>Optionally download missing JMdict entries. Existing entries, notebook and learning progress are preserved. Requires network access and storage; reopen the current view to see additions.</p><button id="update-japanese" type="button">Add missing Japanese entries</button><p id="update-japanese-status" role="status" aria-live="polite"></p></details>` : ''}`;
-    const buttons = () => setup.querySelectorAll('button');
-    const installButton = setup.querySelector('#install');
-    if (installButton) installButton.onclick = async () => {
-      buttons().forEach(button => { button.disabled = true; });
-      const statusLine = setup.querySelector('#install-status');
-      statusLine.textContent = 'Starting download…';
-      try {
-        await store.installDictionaries({onProgress: p => { statusLine.textContent = `${p.language.toUpperCase()}: ${p.phase} ${p.count.toLocaleString()} entries`; }});
-        await checkDictionaries();
-        // Installation can finish while Learn has unsaved work; do not unmount it.
-        if (!cleanup?.canNavigate || cleanup.canNavigate()) await render();
-        else notice.textContent = 'Dictionaries installed. Reopen this view after saving your learning changes.';
-      } catch (error) { statusLine.textContent = `Installation failed: ${error.message || error}. Existing data was not erased; retry when ready.`; buttons().forEach(button => { button.disabled = false; }); }
-    };
-    const updateButton = setup.querySelector('#update-japanese');
-    if (updateButton) updateButton.onclick = async () => {
-      buttons().forEach(button => { button.disabled = true; });
-      const statusLine = setup.querySelector('#update-japanese-status');
-      statusLine.textContent = 'Starting Japanese dictionary download…';
-      try {
-        const result = await store.updateJapaneseDictionary({onProgress: p => { statusLine.textContent = `${p.phase === 'download' ? 'Downloaded' : 'Comparing'} ${p.count.toLocaleString()} Japanese entries…`; }});
-        statusLine.textContent = `Update complete: ${result.added.toLocaleString()} added, ${result.existingIds.toLocaleString()} already present by ID, ${result.equivalent.toLocaleString()} matched existing legacy entries. Reopen the current view to see additions.`;
-      } catch (error) { statusLine.textContent = `Japanese update failed: ${error.message || error}. No changes from this update were saved; you can retry.`; }
-      finally { buttons().forEach(button => { button.disabled = false; }); }
-    };
-  } catch (error) { setup.hidden = false; setup.textContent = `Cannot access local dictionary: ${error.message || error}. Check browser storage and reload.`; }
+    setup.hidden = ready;
+    setup.innerHTML = ready ? '' : `<section class="setup"><h2>Set up your dictionaries</h2><p>Install the Chinese, Japanese and Korean dictionaries to get started.</p><a data-route href="#/settings?lang=${language}">Open dictionary settings</a></section>`;
+    return status;
+  } catch (error) {
+    setup.hidden = false;
+    setup.textContent = `Cannot access local dictionary: ${error.message || error}. Check browser storage and reload.`;
+    throw error;
+  }
+}
+async function mountSettings(node) {
+  node.innerHTML = `<section class="settings"><h1>Settings</h1><h2>Dictionary installation</h2><p>Install missing Chinese, Japanese and Korean dictionaries into this browser. Existing dictionaries and notebook data are preserved. Downloads require network access and browser storage.</p><p class="dictionary-counts" role="status">Checking dictionaries…</p><button id="install" type="button">Install missing dictionaries</button><p id="install-status" role="status" aria-live="polite"></p><h2>Japanese dictionary maintenance</h2><p>Optionally download missing JMdict entries. This adds entries without replacing existing ones; notebook and learning progress are preserved. Requires network access and storage. Reopen a view to see additions.</p><button id="update-japanese" type="button">Add missing Japanese entries</button><p id="update-japanese-status" role="status" aria-live="polite"></p><h2>Learning and notebook</h2><p>Manage backups and restores in <a data-route href="#/backup?lang=${language}">Learning backup</a>.</p></section>`;
+  const install = node.querySelector('#install'), update = node.querySelector('#update-japanese');
+  const counts = node.querySelector('.dictionary-counts');
+  let status;
+  const controls = () => { install.disabled = dictionaryBusy || !status || status.ready; update.disabled = dictionaryBusy || !status?.counts.jp; };
+  const refresh = async () => {
+    status = await checkDictionaries();
+    counts.textContent = `Installed entries: Chinese ${status.counts.cn.toLocaleString()}, Japanese ${status.counts.jp.toLocaleString()}, Korean ${status.counts.ko.toLocaleString()}.`;
+    controls();
+  };
+  controls();
+  try { await refresh(); } catch (error) { counts.textContent = `Cannot access local dictionary: ${error.message || error}. Check browser storage and reload.`; return; }
+  install.onclick = async () => {
+    if (dictionaryBusy) return;
+    dictionaryBusy = true; controls();
+    const line = node.querySelector('#install-status'); line.textContent = 'Starting download…';
+    try {
+      await store.installDictionaries({onProgress: p => { line.textContent = `${p.language.toUpperCase()}: ${p.phase} ${p.count.toLocaleString()} entries`; }});
+      await refresh();
+      line.textContent = 'Installation complete. Reopen a view to use the dictionaries.';
+    } catch (error) {
+      line.textContent = `Installation failed: ${error.message || error}. Existing data was not erased; retry when ready.`;
+      try { await refresh(); } catch (_) { /* retain the installation error */ }
+    } finally { dictionaryBusy = false; controls(); if (!node.isConnected && view === 'settings') render(); }
+  };
+  update.onclick = async () => {
+    if (dictionaryBusy) return;
+    dictionaryBusy = true; controls();
+    const line = node.querySelector('#update-japanese-status'); line.textContent = 'Starting Japanese dictionary download…';
+    try {
+      const result = await store.updateJapaneseDictionary({onProgress: p => { line.textContent = `${p.phase === 'download' ? 'Downloaded' : 'Comparing'} ${p.count.toLocaleString()} Japanese entries…`; }});
+      line.textContent = `Update complete: ${result.added.toLocaleString()} added, ${result.existingIds.toLocaleString()} already present by ID, ${result.equivalent.toLocaleString()} matched existing legacy entries. Reopen a view to see additions.`;
+      try { await refresh(); } catch (_) { /* additions succeeded; keep the result visible */ }
+    } catch (error) { line.textContent = `Japanese update failed: ${error.message || error}. No changes from this update were saved; you can retry.`; }
+    finally { dictionaryBusy = false; controls(); if (!node.isConnected && view === 'settings') render(); }
+  };
 }
 function mountBackup(node) {
   node.innerHTML = `<section class="backup"><h1>Learning and notebook backup</h1><p>Learning progress and notebook entries are saved automatically in this browser. Sign in with Google to back them up as separate snapshots in your Drive app data; no local save button is needed. Reading text and dictionary data are not included. Notebook entries reference dictionary IDs, which may differ between installations.</p><p><strong>Snapshots are not merged.</strong> Different devices may have different progress. Each backup creates a separate snapshot; Drive creation time does not prove which contains the most progress. Snapshots accumulate in Drive.</p><div class="actions"><button data-backup="signin">Sign in to Google</button><button data-backup="backup">Back up learning and notebook now</button><button data-backup="list">List backups</button><button data-backup="export">Export local learning only</button><button data-backup="signout">Sign out</button></div><p class="backup-status" role="status" aria-live="polite"></p><div class="backup-list"></div><div class="backup-preview"></div><details><summary>Resolve an uncertain upload</summary><p>Only use this after checking the backup list. An abandoned upload may still appear later; no remote file is deleted.</p><button data-backup="abandon">Abandon pending upload</button></details></section>`;
@@ -154,4 +173,4 @@ window.addEventListener('popstate', () => {
   if (!mayNavigate()) { history.pushState(null, '', currentUrl); return; }
   applyRoute(); render();
 });
-applyRoute(); await checkDictionaries(); await render();
+applyRoute(); try { await checkDictionaries(); } catch (_) { /* error is displayed above */ } await render();

@@ -5,6 +5,11 @@ const browser = await chromium.launch({headless:true, executablePath:process.env
 try {
   const page = await browser.newPage();
   await page.goto('http://127.0.0.1:1234/v2/index.html');
+  await page.getByRole('link', {name:'Open dictionary settings'}).waitFor();
+  await page.getByRole('link', {name:'Open dictionary settings'}).click();
+  await page.getByRole('heading', {name:'Settings'}).waitFor();
+  assert.equal(await page.locator('#update-japanese').isDisabled(), true);
+  await page.locator('[data-view=search]').click();
   await page.evaluate(async () => {
     const {createStorage} = await import('/v2/storage.js');
     const store = createStorage(); await store.getEntries('cn'); store.close();
@@ -19,6 +24,17 @@ try {
     });
   });
   await page.reload();
+  assert.equal(await page.locator('#setup').isVisible(), false);
+  assert.equal(await page.locator('#update-japanese').count(), 0);
+  await page.locator('[data-view=settings]').click();
+  await page.getByRole('heading', {name:'Settings'}).waitFor();
+  await page.getByText('Installed entries: Chinese 1, Japanese 1, Korean 1.').waitFor();
+  assert.equal(await page.locator('#update-japanese').isEnabled(), true);
+  assert.equal(await page.locator('.intro .language').isVisible(), false);
+  await page.reload();
+  await page.getByRole('heading', {name:'Settings'}).waitFor();
+  await page.goBack();
+  await page.locator('input[type=search]').waitFor();
   await page.locator('input[type=search]').fill('你好'); await page.locator('.search-form button[type=submit]').click();
   await page.locator('.search-result a[data-route]').waitFor();
   assert.match(page.url(), /q=/);

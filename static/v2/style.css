@@ -83,6 +83,7 @@ main { max-width: 1020px; margin: auto; padding: 2.5rem 1.25rem 3.5rem; }
 .notice:empty { display: none; }
 .notice, .setup { padding: .9rem 1rem; background: var(--notice); border: 1px solid var(--line); border-radius: .65rem; }
 .setup { margin: 1rem 0; }
+body[data-view=settings] #setup { display: none; }
 #content { max-width: 800px; margin: 2rem auto 0; }
 #content h1 { margin: 0 0 1.25rem; font: 500 1.8rem/1.2 Georgia, serif; letter-spacing: -.03em; }
 input:not([type=checkbox]), select, textarea { border: 1px solid var(--input-border); border-radius: .5rem; padding: .6rem .7rem; background: var(--surface); color: var(--ink); }
@@ -91,7 +92,7 @@ input[type=checkbox] { accent-color: var(--accent); }
 input[type=search] { width: min(34rem, 75%); }
 textarea { max-width: 100%; width: 100%; min-height: 10rem; line-height: 1.6; }
 
-.search-view, .notebook-view, .learn-v2, .v2-reader, .backup {
+.search-view, .notebook-view, .learn-v2, .v2-reader, .backup, .settings {
   min-width: 0;
   padding: clamp(1.1rem, 3vw, 1.75rem);
   border: 1px solid var(--line);
@@ -168,3 +169,7 @@ footer { border-top: 1px solid var(--line); padding: 1.75rem 1rem; text-align: c
 .search-result .dictionary-notebook-picker button { position: static; margin: .4rem .4rem 0 0; }
 .dictionary-notebook-picker label { display: inline-block; }
 .dictionary-notebook-picker p { margin: .5rem 0 0; }
+
+.settings h2:not(:first-child) { margin-top: 2rem; }
+
+body[data-view="settings"] .intro .language { display: none; }
