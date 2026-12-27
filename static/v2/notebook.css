@@ -57,3 +57,24 @@ body[data-view="notebook"] #content { max-width: none; }
 .notebook-controls { display: flex; flex-wrap: wrap; align-items: end; gap: .65rem; }
 .notebook-controls label { display: inline-flex; flex-direction: column; gap: .2rem; }
 .notebook-controls input { max-width: 100%; }
+
+/* Notebook navigation owns its language context; the app-wide tabs target other views. */
+body[data-view="notebook"] .intro .language { display: none; }
+.notebook-view [hidden] { display: none !important; }
+.notebook-collections { display: block; margin-bottom: 1.5rem; }
+.notebook-breadcrumbs { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; color: var(--muted); font-size: .9rem; }
+.notebook-view .notebook-breadcrumbs button, .notebook-view .notebook-nav-back { padding: .2rem .3rem; border: 0; background: transparent; color: var(--reading); box-shadow: none; }
+.notebook-breadcrumbs [aria-current="page"] { color: var(--ink); font-weight: 700; overflow-wrap: anywhere; }
+.notebook-separator { color: var(--muted); }
+.notebook-view .notebook-nav-back { margin: .75rem 0 .3rem; }
+.notebook-collections h2 { margin: 1rem 0 .25rem; }
+.notebook-collections .notebook-intro { margin: .25rem 0 1rem; color: var(--muted); }
+.notebook-nav-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: .75rem; margin: 1rem 0; }
+.notebook-view .notebook-nav-card { display: flex; flex-direction: column; align-items: flex-start; gap: .4rem; min-height: 8rem; padding: 1rem; text-align: left; white-space: normal; background: var(--paper); color: var(--ink); border: 1px solid var(--line); border-radius: .75rem; }
+.notebook-view .notebook-nav-card:hover, .notebook-view .notebook-nav-card:focus-visible { border-color: var(--selected-border); }
+.notebook-nav-card strong { font-size: 1.05rem; }
+.notebook-nav-card > span { color: var(--muted); font-size: .85rem; }
+.notebook-nav-card .notebook-nav-card-link { margin-top: auto; color: var(--reading); font-weight: 700; }
+.notebook-collection-actions { display: flex; flex-wrap: wrap; align-items: end; gap: .65rem; margin: .75rem 0; }
+.notebook-collection-actions label { display: inline-flex; flex-direction: column; gap: .2rem; min-width: min(12rem, 100%); }
+.notebook-manage { margin: .75rem 0; }
