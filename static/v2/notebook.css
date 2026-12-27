@@ -49,3 +49,11 @@ body[data-view="notebook"] #content { max-width: none; }
 .notebook-collections label { display: inline-flex; flex-direction: column; gap: .2rem; }
 .notebook-collections p { flex-basis: 100%; margin: .25rem 0; }
 .notebook-collections input, .notebook-collections select { max-width: min(100%, 24rem); }
+
+/* The first two selectors form a set → notebook hierarchy; actions wrap below. */
+.notebook-collections { align-items: end; gap: .75rem; }
+.notebook-collections label { min-width: min(12rem, 100%); }
+.notebook-collections select, .notebook-collections input { width: 100%; }
+.notebook-controls { display: flex; flex-wrap: wrap; align-items: end; gap: .65rem; }
+.notebook-controls label { display: inline-flex; flex-direction: column; gap: .2rem; }
+.notebook-controls input { max-width: 100%; }

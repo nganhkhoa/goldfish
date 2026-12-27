@@ -81,6 +81,9 @@ const { mountNotebook } = await import('data:text/javascript;base64,' + Buffer.f
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 const settle = async () => { for (let i = 0; i < 5; i++) await tick(); };
 const findText = (root, tag, text) => root.querySelectorAll(tag).find(n => n.textContent === text);
+const selectLabel = (root, label) => root.querySelectorAll('select').find(n => n.parentNode.textContent.startsWith(label + ' '));
+const changeSelect = async (root, label, value) => { const select = selectLabel(root, label); assert.ok(select, `${label} selector exists`); select.value = value; select.dispatchEvent(new Event('change')); await settle(); };
+const words = root => root.querySelectorAll('.notebook-word').map(n => n.textContent);
 const dictionary = [{ id: 1, simplified: '你好', pinyin: 'ni3 hao3', meaning: 'hello', hsk: 1 }, { id: 2, simplified: '再见', meaning: 'goodbye', hsk: 1 }];
 let books = [], levelSkipped = false;
 const api = {
@@ -112,22 +115,23 @@ test('custom collections add, skip and remove saved words without unsaving them'
   findText(root, 'button', 'Remove from this notebook').click(); await settle();
   assert.equal(books[0].entries.length, 0); assert.equal((await api.getNotebook()).length, 2); cleanup();
 });
-test('universal level sets can be browsed and skipped independently', async () => {
-  sessionValues.clear(); const root = new FakeNode('div'); const cleanup = mountNotebook(root, api); await settle();
-  const chooser = root.querySelectorAll('select').find(n => n.parentNode.textContent.startsWith('Notebook '));
-  chooser.value = 'level:1'; chooser.dispatchEvent(new Event('change')); await settle();
-  assert.match(root.textContent, /你好/); assert.match(root.textContent, /approximate/);
+test('level notebooks show all chunks and can be skipped independently', async () => {
+  sessionValues.clear(); levelSkipped = false;
+  const root = new FakeNode('div'); const cleanup = mountNotebook(root, api); await settle();
+  await changeSelect(root, 'Set', 'hsk');
+  assert.deepEqual(words(root), ['你好', '再见']); assert.match(root.textContent, /approximate/);
+  assert.deepEqual(selectLabel(root, 'Notebook').children.map(n => n.textContent), ['HSK 1', 'HSK 2', 'HSK 3', 'HSK 4', 'HSK 5', 'HSK 6', 'HSK 7–9']);
+  assert.equal(root.querySelectorAll('select').filter(n => n.parentNode.textContent.startsWith('Set ')).length, 1);
+  assert.doesNotMatch(root.textContent, /Next page|Previous page|Load more/);
   findText(root, 'button', 'Skip in this collection').click(); await settle(); assert.equal(levelSkipped, true);
-  const sets = root.querySelectorAll('select').find(n => n.parentNode.textContent.startsWith(' Set '));
-  sets.value = '2'; sets.dispatchEvent(new Event('change')); await settle();
-  assert.match(root.textContent, /再见/); assert.doesNotMatch(root.textContent, /你好/); cleanup();
+  assert.deepEqual(words(root), ['你好', '再见']); cleanup();
 });
 
 test('multilingual notebooks filter by language and retain colliding IDs independently', async () => {
   sessionValues.clear(); books = [{ id: 'mixed', name: 'Mixed', entries: [{ language: 'jp', wordId: 1, skipped: false }] }];
   const root = new FakeNode('div'); const cleanup = mountNotebook(root, api); await settle();
-  const chooser = root.querySelectorAll('select').find(n => n.parentNode.textContent.startsWith('Notebook '));
-  chooser.value = 'custom:mixed'; chooser.dispatchEvent(new Event('change')); await settle();
+  await changeSelect(root, 'Set', 'custom');
+  await changeSelect(root, 'Notebook', 'mixed');
   assert.equal(root.querySelectorAll('.notebook-item').length, 0); assert.match(root.textContent, /Showing Chinese words only/);
   const picker = root.querySelectorAll('select').find(n => n.parentNode.textContent.includes('Add a saved word'));
   assert.ok(picker.children.some(option => option.textContent === '你好'), 'Japanese ID does not suppress Chinese saved word');
@@ -143,16 +147,62 @@ test('multilingual notebooks filter by language and retain colliding IDs indepen
   assert.match(jpRoot.textContent, /Showing Japanese words only/); jpCleanup();
 });
 
-test('level labels describe HSK 7–9 and Korean source bands accurately', async () => {
+test('Set and Notebook selectors offer complete level lists with TOPIK labels', async () => {
   sessionValues.clear(); books = [];
-  const chinese = new FakeNode('div'); const cleanChinese = mountNotebook(chinese, api); await settle();
-  assert.match(chinese.textContent, /HSK 7–9 — universal/);
-  assert.doesNotMatch(chinese.textContent, /HSK 7 — universal/);
-  cleanChinese();
-  const korean = new FakeNode('div');
-  const cleanKorean = mountNotebook(korean, { ...api, language: () => 'ko', getEntries: async () => [] }); await settle();
-  assert.match(korean.textContent, /Source band 1 \(A\) — universal/);
-  assert.match(korean.textContent, /Source band 2 \(B\) — universal/);
-  assert.doesNotMatch(korean.textContent, /TOPIK I|TOPIK II/);
-  cleanKorean();
+  const root = new FakeNode('div'); const cleanup = mountNotebook(root, api); await settle();
+  assert.deepEqual(selectLabel(root, 'Set').children.map(n => n.textContent), ['Saved words', 'Custom notebooks', 'JLPT', 'HSK', 'TOPIK']);
+  await changeSelect(root, 'Set', 'jlpt');
+  assert.deepEqual(selectLabel(root, 'Notebook').children.map(n => n.textContent), ['JLPT N5', 'JLPT N4', 'JLPT N3', 'JLPT N2', 'JLPT N1']);
+  await changeSelect(root, 'Set', 'topik');
+  assert.deepEqual(selectLabel(root, 'Notebook').children.map(n => n.textContent), ['TOPIK I (A)', 'TOPIK II (B)']);
+  assert.doesNotMatch(root.textContent, /Source band/);
+  cleanup();
+});
+
+test('shuffle affects the whole filtered notebook; saved orders are isolated and survive remount', async () => {
+  sessionValues.clear(); stored.clear();
+  books = [
+    { id: 'a', name: 'A', entries: [{ language: 'cn', wordId: 1 }, { language: 'cn', wordId: 2 }, { language: 'cn', wordId: 3 }] },
+    { id: 'b', name: 'B', entries: [{ language: 'cn', wordId: 1 }, { language: 'cn', wordId: 2 }, { language: 'cn', wordId: 3 }] }
+  ];
+  const entries = [...dictionary, { id: 3, simplified: '谢谢', meaning: 'thanks' }];
+  const localApi = { ...api, getEntries: async () => entries };
+  const before = structuredClone(books);
+  const root = new FakeNode('div'); let cleanup = mountNotebook(root, localApi); await settle();
+  await changeSelect(root, 'Set', 'custom');
+  const search = root.querySelectorAll('input').find(n => n.type === 'search');
+  search.value = 'hello'; search.dispatchEvent(new Event('input')); await settle();
+  assert.deepEqual(words(root), ['你好']);
+  const random = Math.random; Math.random = () => 0;
+  try { findText(root, 'button', 'Shuffle').click(); } finally { Math.random = random; }
+  await settle(); assert.deepEqual(words(root), ['你好']);
+  findText(root, 'button', 'Save view').click();
+  search.value = ''; search.dispatchEvent(new Event('input')); await settle();
+  assert.deepEqual(words(root), ['再见', '谢谢', '你好']);
+  await changeSelect(root, 'Notebook', 'b');
+  assert.deepEqual(words(root), ['你好', '再见', '谢谢']);
+  await changeSelect(root, 'Notebook', 'a');
+  assert.deepEqual(words(root), ['再见', '谢谢', '你好']);
+  assert.deepEqual(books, before, 'view operations do not mutate membership or metadata');
+  cleanup();
+  const remount = new FakeNode('div'); cleanup = mountNotebook(remount, localApi); await settle();
+  assert.deepEqual(words(remount), ['再见', '谢谢', '你好']);
+  await changeSelect(remount, 'Notebook', 'b');
+  assert.deepEqual(words(remount), ['你好', '再见', '谢谢']);
+  cleanup();
+});
+
+test('saved view order distinguishes numeric and string IDs', async () => {
+  sessionValues.clear(); stored.clear();
+  books = [{ id: 'typed', name: 'Typed', entries: [{ language: 'cn', wordId: 1 }, { language: 'cn', wordId: '1' }, { language: 'cn', wordId: 2 }] }];
+  const localApi = { ...api, getEntries: async () => [{ id: 1, simplified: 'number' }, { id: '1', simplified: 'string' }, { id: 2, simplified: 'other' }] };
+  const root = new FakeNode('div'); let cleanup = mountNotebook(root, localApi); await settle();
+  await changeSelect(root, 'Set', 'custom');
+  assert.deepEqual(words(root), ['number', 'string', 'other']);
+  const random = Math.random; Math.random = () => 0;
+  try { findText(root, 'button', 'Shuffle').click(); } finally { Math.random = random; }
+  await settle(); findText(root, 'button', 'Save view').click();
+  assert.deepEqual(words(root), ['string', 'other', 'number']); cleanup();
+  const remount = new FakeNode('div'); cleanup = mountNotebook(remount, localApi); await settle();
+  assert.deepEqual(words(remount), ['string', 'other', 'number']); cleanup();
 });

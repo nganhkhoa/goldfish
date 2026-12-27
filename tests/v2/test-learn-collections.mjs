@@ -107,3 +107,41 @@ test('multilingual notebook sessions filter by active language and skip only tha
     await select(selection); assert.match(c.innerHTML, /No available, unskipped dictionary entries/);
   } finally { cleanup(); store.close(); }
 });
+
+test('Korean selectors use TOPIK I/II and retain the source-tag qualification', async () => {
+  const c = new Container();
+  const cleanup = await mountLearn(c, {
+    language: () => 'ko', escape: s => String(s), getEntries: async () => [],
+    loadLearning: async () => ({}), saveLearning: async () => {},
+    getCustomNotebooks: async () => [], getLevelNotebook: async () => ({ sets: [] }),
+    setNotebookEntrySkipped: async () => {}, setLevelEntrySkipped: async () => {}
+  });
+  try {
+    assert.match(c.innerHTML, /value="1" selected>TOPIK I</);
+    assert.match(c.innerHTML, /value="2">TOPIK II</);
+    assert.match(c.innerHTML, /value="level:1">TOPIK I · level notebook/);
+    assert.match(c.innerHTML, /value="level:2">TOPIK II · level notebook/);
+    assert.match(c.innerHTML, /source A\/B word tags/);
+    assert.doesNotMatch(c.innerHTML, /Source band/);
+  } finally { cleanup(); }
+});
+
+test('level notebook flashcards include all storage presentation batches', async () => {
+  const words = Array.from({ length: 21 }, (_, i) => ({ id: i + 1, simplified: `字${i + 1}`, pinyin: 'zi4', meaning: 'character', hsk: 1 }));
+  const c = new Container(), { click, select } = events(c);
+  const cleanup = await mountLearn(c, {
+    language: () => 'cn', escape: s => String(s), getEntries: async () => words,
+    loadLearning: async () => ({}), saveLearning: async () => {},
+    getCustomNotebooks: async () => [], setNotebookEntrySkipped: async () => {}, setLevelEntrySkipped: async () => {},
+    getLevelNotebook: async () => ({ sets: [
+      { number: 1, entries: words.slice(0, 20).map(e => ({ wordId: e.id, skipped: false })) },
+      { number: 2, entries: [{ wordId: 21, skipped: false }] }
+    ] })
+  });
+  try {
+    assert.match(c.innerHTML, /Level notebooks include all available words at that level/);
+    await select('level:1'); assert.match(c.innerHTML, /1 \/ 21/);
+    for (let i = 0; i < 20; i++) { await click('reveal-card'); await click('rate-good'); }
+    assert.match(c.innerHTML, /字21/); assert.match(c.innerHTML, /21 \/ 21/);
+  } finally { cleanup(); }
+});

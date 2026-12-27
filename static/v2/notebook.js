@@ -56,24 +56,26 @@ export function mountNotebook(container, api) {
   let collection = { kind: 'saved' }, customNotebooks = [], levelData = null;
   try { const id = sessionStorage.getItem('goldfish-v2-notebook-selection'); if (id) collection = { kind: 'custom', id }; } catch (_) { /* Selection persistence is optional. */ }
   function rememberCollection() {
-    try { if (collection.kind === 'custom') sessionStorage.setItem('goldfish-v2-notebook-selection', collection.id); else sessionStorage.removeItem('goldfish-v2-notebook-selection'); } catch (_) { /* Selection persistence is optional. */ }
+    try { if (collection.kind === 'custom' && collection.id) sessionStorage.setItem('goldfish-v2-notebook-selection', collection.id); else sessionStorage.removeItem('goldfish-v2-notebook-selection'); } catch (_) { /* Selection persistence is optional. */ }
   }
-  const selectedLanguage = canonical(api.language());
+  let selectedLanguage = canonical(api.language());
+  if (!LANGUAGES[selectedLanguage]) selectedLanguage = 'cn';
   const section = node('section', null, 'notebook-view');
   try { const scheme = JSON.parse(localStorage.getItem('goldfish_display_preferences') || '{}').toneScheme; section.dataset.toneScheme = ['standard', 'pleco', 'hanping'].includes(scheme) ? scheme : 'standard'; } catch (_) { section.dataset.toneScheme = 'standard'; }
   const heading = node('h1', 'Notebook');
   const controls = node('div', null, 'notebook-controls');
-  const searchLabel = node('label', 'Search saved words '), search = node('input');
+  const searchLabel = node('label', 'Search words '), search = node('input');
   search.type = 'search'; search.placeholder = 'Word, reading, meaning, ID, or tag'; search.maxLength = 256;
   const shuffle = node('button', 'Shuffle'); shuffle.type = 'button'; shuffle.disabled = true;
+  const saveView = node('button', 'Save view'); saveView.type = 'button'; saveView.disabled = true;
   const flipLabel = node('label', 'Flip cards '), flipMode = node('select');
   for (const [value, label] of [['click', 'On click'], ['hover', 'On hover (or click)']]) {
     const option = node('option', label); option.value = value; flipMode.append(option);
   }
   try { flipMode.value = localStorage.getItem('goldfish-notebook-flip-mode') === 'hover' ? 'hover' : 'click'; } catch (_) { flipMode.value = 'click'; }
   flipLabel.append(flipMode);
-  searchLabel.append(search); controls.append(searchLabel, flipLabel, shuffle);
-  const help = node('p', 'Select a card to reveal its full meaning. In hover mode, move your pointer over a card; click or press Enter or Space also works.', 'notebook-help');
+  searchLabel.append(search); controls.append(searchLabel, flipLabel, shuffle, saveView);
+  const help = node('p', 'Select a card to reveal its full meaning. In hover mode, move your pointer over a card; click or press Enter or Space also works. Shuffle changes the whole notebook view, even when searching; Save view keeps its order on this device only.', 'notebook-help');
   const status = node('p', 'Loading notebook…', 'notebook-status'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   const list = node('div', null, 'notebook-list');
   const backToTop = node('button', '↑ Back to top', 'notebook-back-top'); backToTop.type = 'button'; backToTop.hidden = true;
@@ -81,7 +83,33 @@ export function mountNotebook(container, api) {
   section.append(heading, collections, controls, help, status, list, backToTop); container.replaceChildren(section);
   search.disabled = true;
   const pending = new Set();
-  let confirmation = null, message = '';
+  let confirmation = null, message = '', busy = false;
+  // View order is local to this browser, separate from notebook membership and learning.
+  const viewOrders = new Map();
+  const viewKey = () => JSON.stringify([collection.kind, selectedLanguage, collection.kind === 'custom' ? collection.id : collection.kind === 'level' ? collection.level : null]);
+  const itemKey = item => validId(item.id) ? JSON.stringify([item.lang, typeof item.id, item.id]) : null;
+  function orderItems(items) {
+    const key = viewKey();
+    let order = viewOrders.get(key);
+    if (!order) {
+      try { order = JSON.parse(localStorage.getItem('goldfish-v2-notebook-order:' + key) || 'null'); } catch (_) { order = null; }
+    }
+    if (!Array.isArray(order)) return items;
+    const buckets = new Map();
+    for (const item of items) {
+      const id = itemKey(item);
+      if (id !== null) { if (!buckets.has(id)) buckets.set(id, []); buckets.get(id).push(item); }
+    }
+    const sorted = [], seen = new Set();
+    for (const id of order) {
+      if (typeof id !== 'string' || seen.has(id)) continue;
+      seen.add(id);
+      if (buckets.has(id)) sorted.push(...buckets.get(id));
+    }
+    // New words retain their natural order; removed words are simply ignored.
+    for (const item of items) if (!seen.has(itemKey(item))) sorted.push(item);
+    return sorted;
+  }
 
   function render() {
     if (!active) return;
@@ -89,7 +117,8 @@ export function mountNotebook(container, api) {
     const label = collection.kind === 'saved' ? 'saved ' : '';
     status.textContent = message || (groups.length ? `${total} ${label}${total === 1 ? 'word' : 'words'} match${total === 1 ? 'es' : ''}.` : collection.kind === 'saved' ? `No saved ${LANGUAGES[selectedLanguage] || ''} words yet.` : 'No words in this selection.');
     list.replaceChildren();
-    shuffle.disabled = groups.length < 2 || pending.size > 0;
+    shuffle.disabled = groups.length < 2 || pending.size > 0 || busy;
+    saveView.disabled = !groups.length || pending.size > 0 || busy;
     if (!total && groups.length) list.append(node('p', 'No words match your search.'));
     for (const item of results) {
       const { lang, id, records, entry, dictionaryState, ambiguous } = item;
@@ -216,7 +245,17 @@ export function mountNotebook(container, api) {
       const j = Math.floor(Math.random() * (i + 1));
       [groups[i], groups[j]] = [groups[j], groups[i]];
     }
-    confirmation = null; message = ''; void applyFilter();
+    viewOrders.set(viewKey(), groups.map(itemKey).filter(id => id !== null));
+    confirmation = null; message = 'Shuffled this view. Select Save view to keep this order on this device.'; void applyFilter();
+  });
+  saveView.addEventListener('click', () => {
+    try {
+      const order = groups.map(itemKey).filter(id => id !== null);
+      localStorage.setItem('goldfish-v2-notebook-order:' + viewKey(), JSON.stringify(order));
+      viewOrders.set(viewKey(), order);
+      message = 'View order saved on this device. Notebook membership and learning are unchanged.';
+    } catch (_) { message = 'Could not save the view order on this device.'; }
+    render();
   });
   const onScroll = () => { backToTop.hidden = window.scrollY < 400; };
   window.addEventListener('scroll', onScroll, { passive: true });
@@ -276,7 +315,7 @@ export function mountNotebook(container, api) {
         item.searchText = normalize([item.lang, LANGUAGES[item.lang], item.id, e.simplified, e.traditional, e.pinyin, e.word, e.furigana, e.alternatives, e.hanja, e.pronunciation, e.meaning, ...item.records.flatMap(r => [r.language, r.tags, r.reference_string_id])]);
       }
       if (!active || loading !== loadRevision) return;
-      groups = loaded; search.disabled = false;
+      groups = orderItems(loaded); search.disabled = false;
       await applyFilter();
     } catch (_) {
       if (active && loading === loadRevision) { message = 'Could not load the notebook. Check browser storage and reload; no records were changed.'; render(); }
@@ -285,8 +324,7 @@ export function mountNotebook(container, api) {
   // Collections are independent of the legacy saved-word list and learning schedules.
   const supportsCollections = ['getCustomNotebooks', 'createNotebook', 'renameNotebook', 'deleteNotebook', 'addNotebookEntry', 'removeNotebookEntry', 'setNotebookEntrySkipped', 'getLevelNotebook', 'setLevelEntrySkipped'].every(key => typeof api[key] === 'function');
   const levels = { cn: [1, 2, 3, 4, 5, 6, 7], jp: [5, 4, 3, 2, 1], ko: [1, 2] };
-  const levelName = level => selectedLanguage === 'cn' ? (level === 7 ? 'HSK 7–9' : `HSK ${level}`) : selectedLanguage === 'jp' ? `JLPT N${level}` : `Source band ${level} (${level === 1 ? 'A' : 'B'})`;
-  let busy = false;
+  const levelName = level => selectedLanguage === 'cn' ? (level === 7 ? 'HSK 7–9' : `HSK ${level}`) : selectedLanguage === 'jp' ? `JLPT N${level}` : `TOPIK ${level === 1 ? 'I (A)' : 'II (B)'}`;
   async function mutateCollection(action, success) {
     if (busy || !active) return;
     busy = true; message = ''; drawCollections();
@@ -302,18 +340,49 @@ export function mountNotebook(container, api) {
   function drawCollections() {
     if (!supportsCollections || !active) return;
     collections.replaceChildren();
-    const label = node('label', 'Notebook '), select = node('select');
-    const addOption = (value, name) => { const option = node('option', name); option.value = value; select.append(option); };
-    addOption('saved', 'Saved words');
-    for (const book of customNotebooks) addOption(`custom:${book.id}`, `${book.name} (${book.entries.filter(e => e.language === selectedLanguage).length} ${LANGUAGES[selectedLanguage]}, ${book.entries.length} total)`);
-    for (const level of levels[selectedLanguage] || []) addOption(`level:${level}`, `${levelName(level)} — universal`);
-    select.value = collection.kind === 'custom' ? `custom:${collection.id}` : collection.kind === 'level' ? `level:${collection.level}` : 'saved';
-    select.disabled = busy; label.append(select); collections.append(label);
-    select.addEventListener('change', () => {
-      const value = select.value;
-      collection = value.startsWith('custom:') ? { kind: 'custom', id: value.slice(7) } : value.startsWith('level:') ? { kind: 'level', level: Number(value.slice(6)), set: 1 } : { kind: 'saved' };
+    const setLabel = node('label', 'Set '), setSelect = node('select');
+    const setFor = () => collection.kind === 'level' ? ({ cn: 'hsk', jp: 'jlpt', ko: 'topik' })[selectedLanguage] : collection.kind;
+    for (const [value, title] of [['saved', 'Saved words'], ['custom', 'Custom notebooks'], ['jlpt', 'JLPT'], ['hsk', 'HSK'], ['topik', 'TOPIK']]) {
+      const option = node('option', title); option.value = value; setSelect.append(option);
+    }
+    setSelect.value = setFor(); setSelect.disabled = busy; setLabel.append(setSelect); collections.append(setLabel);
+    const notebookLabel = node('label', 'Notebook '), notebookSelect = node('select');
+    const addOption = (value, title) => { const option = node('option', title); option.value = value; notebookSelect.append(option); };
+    if (collection.kind === 'saved') {
+      for (const [lang, title] of Object.entries(LANGUAGES)) addOption(lang, `${title} saved words`);
+      notebookSelect.value = selectedLanguage;
+    } else if (collection.kind === 'custom') {
+      if (!customNotebooks.length) addOption('', 'No custom notebooks yet');
+      for (const book of customNotebooks) addOption(book.id, `${book.name} (${book.entries.length} total)`);
+      notebookSelect.value = collection.id || '';
+    } else {
+      for (const level of levels[selectedLanguage] || []) addOption(String(level), levelName(level));
+      notebookSelect.value = String(collection.level);
+    }
+    notebookSelect.disabled = busy || (collection.kind === 'custom' && !customNotebooks.length);
+    notebookLabel.append(notebookSelect); collections.append(notebookLabel);
+    setSelect.addEventListener('change', () => {
+      const set = setSelect.value;
+      if (set === 'saved') collection = { kind: 'saved' };
+      else if (set === 'custom') collection = { kind: 'custom', id: customNotebooks[0]?.id || null };
+      else {
+        selectedLanguage = { hsk: 'cn', jlpt: 'jp', topik: 'ko' }[set];
+        collection = { kind: 'level', level: levels[selectedLanguage][0] };
+      }
       rememberCollection(); confirmation = null; message = ''; void refreshCollections();
     });
+    notebookSelect.addEventListener('change', () => {
+      if (collection.kind === 'saved') selectedLanguage = notebookSelect.value;
+      else if (collection.kind === 'custom') collection = { kind: 'custom', id: notebookSelect.value };
+      else collection = { kind: 'level', level: Number(notebookSelect.value) };
+      rememberCollection(); confirmation = null; message = ''; void refreshCollections();
+    });
+    if (collection.kind === 'custom') {
+      const languageLabel = node('label', 'Language '), languageSelect = node('select');
+      for (const [lang, title] of Object.entries(LANGUAGES)) { const option = node('option', title); option.value = lang; languageSelect.append(option); }
+      languageSelect.value = selectedLanguage; languageSelect.disabled = busy; languageLabel.append(languageSelect); collections.append(languageLabel);
+      languageSelect.addEventListener('change', () => { selectedLanguage = languageSelect.value; confirmation = null; message = ''; void refreshCollections(); });
+    }
     const nameLabel = node('label', ' New notebook name '), name = node('input'); name.maxLength = 120; name.placeholder = 'Notebook name'; name.disabled = busy; nameLabel.append(name);
     const create = node('button', 'Create notebook'); create.type = 'button'; create.disabled = busy;
     create.addEventListener('click', () => mutateCollection(async () => { const book = await api.createNotebook(name.value); collection = { kind: 'custom', id: book.id }; rememberCollection(); }, 'Notebook created.'));
@@ -336,27 +405,22 @@ export function mountNotebook(container, api) {
       addLabel.append(picker); const add = node('button', 'Add to notebook'); add.type = 'button'; add.disabled = busy;
       add.addEventListener('click', () => { const choice = savedChoices[Number(picker.value) - 1]; if (choice) void mutateCollection(() => api.addNotebookEntry(book.id, selectedLanguage, choice.id), 'Word added to notebook.'); });
       collections.append(addLabel, add);
-      collections.append(node('p', `Custom notebooks can contain multiple languages. Showing ${LANGUAGES[selectedLanguage]} words only; change the language above to see or add others. Removing a word here does not unsave it or alter learning.`, 'notebook-help'));
+      collections.append(node('p', `Custom notebooks can contain multiple languages. Showing ${LANGUAGES[selectedLanguage]} words only; use the language selector to see or add others. Removing a word here does not unsave it or alter learning.`, 'notebook-help'));
     } else if (collection.kind === 'level') {
       collections.append(node('p', 'Universal level lists are derived from dictionary tags and are approximate, not official curricula. Sets may change when dictionaries are updated. Skips here do not change learning schedules.', 'notebook-help'));
-      if (levelData?.sets.length) {
-        const setLabel = node('label', ' Set '), setSelect = node('select');
-        for (const set of levelData.sets) { const option = node('option', `Set ${set.number} (${set.entries.length} words)`); option.value = String(set.number); setSelect.append(option); }
-        setSelect.value = String(collection.set); setSelect.disabled = busy; setLabel.append(setSelect); collections.append(setLabel);
-        setSelect.addEventListener('change', () => { collection.set = Number(setSelect.value); message = ''; void refreshCollections(); });
-        collections.append(node('span', ` ${levelData.total} words in ${levelName(collection.level)}.`));
-      }
+      if (levelData) collections.append(node('span', ` ${levelData.total} words in ${levelName(collection.level)}.`));
     }
   }
   let savedChoices = [];
   async function refreshCollections() {
     const current = ++loadRevision;
-    search.disabled = true; status.textContent = 'Loading notebook…'; groups = []; results = []; list.replaceChildren();
+    revision++; levelData = null; drawCollections();
+    search.disabled = true; shuffle.disabled = true; saveView.disabled = true; status.textContent = 'Loading notebook…'; groups = []; results = []; list.replaceChildren();
     try {
       const books = await api.getCustomNotebooks();
       if (!active || current !== loadRevision) return;
       customNotebooks = books;
-      if (collection.kind === 'custom' && !books.some(n => n.id === collection.id)) { collection = { kind: 'saved' }; rememberCollection(); }
+      if (collection.kind === 'custom' && collection.id && !books.some(n => n.id === collection.id)) { collection = { kind: 'custom', id: books[0]?.id || null }; rememberCollection(); }
       const [saved, entries] = await Promise.all([api.getNotebook(), api.getEntries(selectedLanguage)]);
       if (!active || current !== loadRevision) return;
       const byId = new Map(entries.filter(e => e && validId(e.id)).map(e => [e.id, e]));
@@ -364,17 +428,17 @@ export function mountNotebook(container, api) {
       savedChoices = saved.filter(r => canonical(r.language) === selectedLanguage && validId(r.word_id)).map(r => ({ id: r.word_id, title: titleFor(r.word_id, byId.get(r.word_id)) }));
       if (collection.kind === 'saved') { levelData = null; drawCollections(); await load(); return; }
       let members;
-      if (collection.kind === 'custom') { levelData = null; members = books.find(n => n.id === collection.id).entries.filter(e => e.language === selectedLanguage); }
+      if (collection.kind === 'custom') { levelData = null; members = (books.find(n => n.id === collection.id)?.entries || []).filter(e => canonical(e.language) === selectedLanguage); }
       else {
         levelData = await api.getLevelNotebook(selectedLanguage, collection.level, { corrections: api.levelCorrections || {} });
         if (!active || current !== loadRevision) return;
-        if (!levelData.sets.some(set => set.number === collection.set)) collection.set = levelData.sets[0]?.number || 1;
-        members = levelData.sets.find(set => set.number === collection.set)?.entries || [];
+        // The storage API chunks level results; this view always shows the entire notebook.
+        members = levelData.sets.flatMap(set => set.entries);
       }
-      groups = members.map(member => {
+      groups = orderItems(members.map(member => {
         const id = member.wordId, entry = byId.get(id), e = entry || {};
         return { lang: selectedLanguage, id, entry, records: [], skipped: member.skipped, dictionaryState: entries.length ? 'ok' : 'empty', searchText: normalize([selectedLanguage, id, e.simplified, e.traditional, e.pinyin, e.word, e.furigana, e.alternatives, e.hanja, e.pronunciation, e.meaning]) };
-      });
+      }));
       search.disabled = false; drawCollections(); await applyFilter();
     } catch (error) {
       if (active && current === loadRevision) { message = error?.message || 'Could not load notebook collections; no records were changed.'; drawCollections(); render(); }
