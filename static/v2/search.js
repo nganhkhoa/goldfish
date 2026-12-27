@@ -12,6 +12,77 @@ const normalize = value => String(value ?? '').normalize('NFKC').toLowerCase().t
 const pinyinKey = value => normalize(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/u:/g, 'u').replace(/v/g, 'u').replace(/[0-9\s'’\-·]/g, '');
 const yieldToBrowser = () => new Promise(resolve => setTimeout(resolve, 0));
 
+// Use a single Kunrei-like key for both readings and Latin input. This is a
+// search equivalence, not a reversible transliteration (see the search tips).
+function romajiKey(value) {
+  return String(value).normalize('NFKC').toLowerCase()
+    .replace(/[āīūēō]/g, c => ({ ā: 'aa', ī: 'ii', ū: 'uu', ē: 'ee', ō: 'ou' })[c])
+    .normalize('NFC').replace(/[\s'’]/g, '')
+    .replace(/sh/g, 'sy').replace(/ch/g, 'ty').replace(/tch/g, 'tty')
+    .replace(/ts/g, 't').replace(/fu/g, 'hu').replace(/f(?=hu)/g, 'h')
+    .replace(/m(?=[bmp])/g, 'n')
+    .replace(/j(?=[aueo])/g, 'zy').replace(/j/g, 'z')
+    .replace(/syi/g, 'si').replace(/tyi/g, 'ti').replace(/zyi/g, 'zi')
+    .replace(/d(?=i|ya|yu|yo)/g, 'z').replace(/du/g, 'zu')
+    .replace(/nn(?=[aiueoy]|$)/g, 'n')
+    .replace(/oo/g, 'ou').replace(/ei/g, 'ee');
+}
+
+const KANA_ROMAJI = Object.fromEntries([
+  ['あいうえお','a i u e o'], ['かきくけこ','ka ki ku ke ko'],
+  ['さしすせそ','sa si su se so'], ['たちつてと','ta ti tu te to'],
+  ['なにぬねの','na ni nu ne no'], ['はひふへほ','ha hi hu he ho'],
+  ['まみむめも','ma mi mu me mo'], ['やゆよ','ya yu yo'],
+  ['らりるれろ','ra ri ru re ro'], ['わゐゑを','wa wi we wo'],
+  ['がぎぐげご','ga gi gu ge go'], ['ざじずぜぞ','za zi zu ze zo'],
+  ['だぢづでど','da di du de do'], ['ばびぶべぼ','ba bi bu be bo'],
+  ['ぱぴぷぺぽ','pa pi pu pe po'], ['ぁぃぅぇぉ','a i u e o'],
+  ['ゃゅょゎ','ya yu yo wa'], ['ゔ','vu'], ['ん','n']
+].flatMap(([kana, roman]) => Array.from(kana, (c, i) => [c, roman.split(' ')[i]])));
+
+// Unmarked long vowels are common in romaji (Tokyo, gakk(o)); this is a
+// lower-priority equivalence because it also merges genuinely distinct words.
+const shortRomaji = value => value.replace(/ou|aa|ii|uu|ee/g, pair => pair[0]);
+
+function kanaRomaji(value) {
+  // NFKC covers half-width katakana; fold katakana to hiragana.
+  const kana = Array.from(value.normalize('NFKC'), c => {
+    const code = c.codePointAt(0);
+    return code >= 0x30a1 && code <= 0x30f6 ? String.fromCodePoint(code - 0x60) : c;
+  });
+  let result = '', geminate = false;
+  for (let i = 0; i < kana.length; i++) {
+    const c = kana[i];
+    if (c === 'っ') { geminate = true; continue; }
+    if (c === 'ー') {
+      const vowel = result.match(/[aiueo](?!.*[aiueo])/);
+      if (!vowel) return null;
+      result += vowel[0] === 'o' ? 'u' : vowel[0];
+      continue;
+    }
+    let part = KANA_ROMAJI[c];
+    if (!part) return null; // Never infer readings for kanji or mixed forms.
+    const small = kana[i + 1];
+    if (part.endsWith('i') && part.length > 1 && 'ゃゅょ'.includes(small || '\0')) {
+      part = part.slice(0, -1) + KANA_ROMAJI[small]; i++;
+    } else if ('ぁぃぅぇぉ'.includes(small || '\0') && /[ui]$/.test(part) && part.length > 1) {
+      // Common loanword combinations, e.g. ティ, ファ, ウィ.
+      part = part.slice(0, -1) + KANA_ROMAJI[small]; i++;
+    }
+    if (geminate) { result += part[0]; geminate = false; }
+    result += part;
+  }
+  return geminate ? null : romajiKey(result);
+}
+
+function romajiQuery(query) {
+  const literals = query.tokens.filter(t => t.literal).map(t => t.literal);
+  if (!literals.some(s => /[a-zāīūēō]/i.test(s)) ||
+      literals.some(s => !/^[a-zāīūēō\s'’]+$/i.test(s.normalize('NFKC')))) return null;
+  if (!query.wildcard) return { text: romajiKey(literals.join('')) };
+  return { tokens: query.tokens.flatMap(t => t.op ? [t] : Array.from(romajiKey(t.literal), char => ({ char }))) };
+}
+
 // Display numbered dictionary pinyin with tone marks, without modifying the data.
 // Keep the same vowel precedence and neutral-tone handling as notebook pinyin.
 export function markedPinyin(value) {
@@ -135,6 +206,10 @@ function entriesFor(api, lang) {
 async function search(entries, lang, query, english, current) {
   const plain = queryForField(query, false);
   const compact = queryForField(query, true);
+  const roman = lang === 'jp' ? romajiQuery(query) : null;
+  const shortRoman = roman && (query.wildcard
+    ? { tokens: query.tokens.flatMap(t => t.op ? [t] : Array.from(shortRomaji(romajiKey(t.literal)), char => ({ char }))) }
+    : { text: shortRomaji(roman.text) });
   let work = 0;
   const results = [];
   for (let index = 0; index < entries.length; index++) {
@@ -145,6 +220,13 @@ async function search(entries, lang, query, english, current) {
     for (const field of fieldsFor(entry, lang, english)) {
       const variants = [{ text: field.value, pattern: plain, equivalent: 0 }];
       if (field.pinyin && compact) variants.push({ text: pinyinKey(field.value), pattern: compact, equivalent: 1 });
+      if (roman && field.kind !== 3) {
+        const reading = kanaRomaji(field.value);
+        if (reading) {
+          variants.push({ text: reading, pattern: roman, equivalent: 1 });
+          variants.push({ text: shortRomaji(reading), pattern: shortRoman, equivalent: 2 });
+        }
+      }
       for (const variant of variants) {
         if (!variant.pattern || !variant.text) continue;
         // Bound adversarial glob backtracking as well as total scanned text.
@@ -246,7 +328,7 @@ export async function mountSearch(container, api) {
   const saved = new Map();
   const saving = new Set();
   const langTag = lang === 'cn' ? 'zh-Hans' : lang === 'jp' ? 'ja' : 'ko';
-  const placeholder = lang === 'cn' ? 'Characters or pinyin' : lang === 'jp' ? 'Word or kana' : 'Word or Hanja';
+  const placeholder = lang === 'cn' ? 'Characters or pinyin' : lang === 'jp' ? 'Word, kana or romaji' : 'Word or Hanja';
   container.innerHTML = `<section class="search-view" aria-labelledby="${unique}-title">
     <h1 id="${unique}-title">Dictionary search</h1>
     <form class="search-form" role="search">
@@ -254,7 +336,7 @@ export async function mountSearch(container, api) {
       <div><input id="${unique}-input" name="query" type="search" autocomplete="off" placeholder="${placeholder}"> <button type="submit">Search</button> <button type="button" data-action="clear">Clear</button></div>
       <label><input type="checkbox" name="english"> Search English meanings</label>
     </form>
-    <details><summary>Search tips</summary><p>Search is case-insensitive. Use * for zero or more characters and ? for one Unicode code point; wildcard patterns match the whole field. Escape a literal *, ? or backslash with a backslash. For Chinese, pinyin tone marks, numbers and spaces are optional.</p></details>
+    <details><summary>Search tips</summary><p>Search is case-insensitive. Use * for zero or more characters and ? for one Unicode code point; wildcard patterns match the whole field. Escape a literal *, ? or backslash with a backslash. For Chinese, pinyin tone marks, numbers and spaces are optional. For Japanese, romaji searches kana readings and kana-only forms; Hepburn and Kunrei spellings, macrons and common long-vowel spellings, including unmarked long vowels, are accepted. Romaji wildcards match the normalized romanization, not kana characters. Long-vowel spellings and n before vowels or y are ambiguous, so different readings can match; check the displayed kana. Kanji readings are not inferred from mixed forms.</p></details>
     <p class="search-status" role="status" aria-live="polite"></p>
     <div class="search-results"></div><nav class="search-pagination" aria-label="Search result pages"></nav>
   </section>`;
