@@ -42,18 +42,18 @@ for (const [lang, entry, word, reading] of [
     await click('learn-next'); assert.match(c.innerHTML, /Session complete/);
     await click('home'); assert.match(c.innerHTML, /2 prompts due/);
     await click('start-reviews'); assert.match(c.innerHTML, /Review/); assert.ok(c.innerHTML.includes(ruby));
-    await answer(entry.meaning); assert.match(c.innerHTML, /Matched\./); await click('grade-correct');
-    assert.match(c.innerHTML, /data-form="answer"/);
+    await click('reveal-card'); assert.match(c.innerHTML, /How well/); await click('rate-good');
+    assert.doesNotMatch(c.innerHTML, /data-form="answer"/);
     assert.ok(!c.innerHTML.includes(ruby));
     assert.ok(!c.innerHTML.includes(`<rt>${reading}</rt>`));
-    await answer(reading); assert.ok(c.innerHTML.includes(ruby)); assert.match(c.innerHTML, /Matched\./);
+    await click('reveal-card'); assert.ok(c.innerHTML.includes(ruby)); assert.match(c.innerHTML, /How well/);
     cleanup();
   });
   test(`${lang}: reviews hide reading answers but show reading for meaning`, async () => {
     const key = JSON.stringify(['word', String(entry.id), 'reading']);
     const { container: c, cleanup, click, answer } = await setup(lang, entry, { [key]: { id: entry.id, kind: 'word', prompt: 'reading', due: 0 } });
     await click('start-reviews'); assert.doesNotMatch(c.innerHTML, /<ruby>/);
-    await answer(reading); assert.ok(c.innerHTML.includes(`<ruby>${word}<rt>${reading}</rt></ruby>`)); cleanup();
+    await click('reveal-card'); assert.ok(c.innerHTML.includes(`<ruby>${word}<rt>${reading}</rt></ruby>`)); cleanup();
     const meaningKey = JSON.stringify(['word', String(entry.id), 'meaning']);
     const second = await setup(lang, entry, { [meaningKey]: { id: entry.id, kind: 'word', prompt: 'meaning', due: 0 } });
     await second.click('start-reviews'); assert.ok(second.container.innerHTML.includes(`<ruby>${word}<rt>${reading}</rt></ruby>`)); second.cleanup();
@@ -70,7 +70,7 @@ test('missing reading and Korean do not generate ruby', async () => {
     await click('learn-next'); assert.match(c.innerHTML, /Session complete/);
     await click('home'); assert.match(c.innerHTML, /1 prompt due/);
     await click('start-reviews'); assert.match(c.innerHTML, /Meaning \(English\)/); assert.doesNotMatch(c.innerHTML, /<ruby>/);
-    await answer(entry.meaning); assert.match(c.innerHTML, /Matched\./); assert.doesNotMatch(c.innerHTML, /<ruby>/); cleanup();
+    await click('reveal-card'); assert.match(c.innerHTML, /How well/); assert.doesNotMatch(c.innerHTML, /<ruby>/); cleanup();
   }
 });
 

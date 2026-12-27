@@ -13,6 +13,14 @@ const ranked = await search(entries, 'cn', parseQuery('学'), false, () => true)
 assert.deepEqual(ranked.map(x => x.entry.id), ['2','1']);
 const pinyin = await search(entries, 'cn', parseQuery('xuéxí'), false, () => true);
 assert.deepEqual(pinyin.map(x => x.entry.id), ['1']);
+for (const query of ['xuexi', 'xue xi', 'XUE2XI2', 'xue*xi']) {
+  const found = await search(entries, 'cn', parseQuery(query), false, () => true);
+  assert.deepEqual(found.map(x => x.entry.id), ['1'], query);
+}
+for (const query of ['nü', 'nu:', 'nv', 'nu']) {
+  const found = await search([{id: 4, simplified: '女', pinyin: 'nu:3'}], 'cn', parseQuery(query), false, () => true);
+  assert.equal(found.length, 1, query);
+}
 const literal = await search([{id:'3',simplified:'a*c'}], 'cn', parseQuery('a\\*c'), false, () => true);
 assert.equal(literal.length, 1);
 console.log('Search ranking, pinyin and wildcard tests passed.');

@@ -91,3 +91,5 @@ body[data-view="entry"] main { padding-top:1.5rem; }
 :root[data-theme="dark"] .entry-view { --entry-nav: #211a29; }
 :root[data-theme="dark"] .entry-hero { background: linear-gradient(135deg, #38204e, #643783 65%, #754184); }
 :root[data-theme="dark"] .entry-nav { background: var(--entry-nav); }
+.entry-view .dictionary-notebook-picker { margin-top: .8rem; }
+.entry-view .dictionary-notebook-picker button { margin: .4rem .4rem 0 0; }

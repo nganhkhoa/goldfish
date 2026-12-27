@@ -9,7 +9,7 @@ let nextId = 0;
 
 const normalize = value => String(value ?? '').normalize('NFKC').toLowerCase().trim();
 // Only pinyin gets this additional equivalence; punctuation in other fields is literal.
-const pinyinKey = value => normalize(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[0-9\s'’\-·]/g, '');
+const pinyinKey = value => normalize(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/u:/g, 'u').replace(/v/g, 'u').replace(/[0-9\s'’\-·]/g, '');
 const yieldToBrowser = () => new Promise(resolve => setTimeout(resolve, 0));
 
 function parseQuery(raw) {
@@ -147,13 +147,78 @@ async function search(entries, lang, query, english, current) {
   return results;
 }
 
+// Personal notebook saves also save to the language’s Saved words. Neither
+// operation enrolls the entry in learning. The writes are not atomic.
+export function openNotebookPicker(host, api, lang, id, onSaved = () => {}, onClose = () => {}, onDefaultSaved = () => {}, onBusyChange = () => {}) {
+  let active = true, busy = false;
+  const panel = document.createElement('div');
+  panel.className = 'dictionary-notebook-picker';
+  const label = document.createElement('label');
+  label.textContent = 'Save to ';
+  const select = document.createElement('select');
+  select.setAttribute('aria-label', 'Choose notebook');
+  const initial = document.createElement('option');
+  initial.value = ''; initial.textContent = 'Saved words'; select.append(initial);
+  label.append(select);
+  const save = document.createElement('button'); save.type = 'button'; save.textContent = 'Save to Saved words'; save.disabled = true;
+  const destinationName = () => select.value ? select.options[select.selectedIndex].textContent : 'Saved words';
+  select.addEventListener('change', () => { save.textContent = `Save to ${destinationName()}`; });
+  const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = 'Cancel';
+  const status = document.createElement('p'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+  status.textContent = 'Loading notebooks…';
+  panel.append(label, save, cancel, status); host.append(panel);
+  const close = () => { if (!active) return; active = false; panel.remove(); onClose(); };
+  cancel.addEventListener('click', () => { if (!busy) close(); });
+  save.addEventListener('click', async () => {
+    if (!active || busy || save.disabled) return;
+    const destination = select.value, name = destinationName();
+    busy = true; onBusyChange(true); save.disabled = cancel.disabled = select.disabled = true; status.textContent = 'Saving…';
+    let defaultSaved = false;
+    try {
+      // These stores are independent, so retain the first write if the second
+      // fails. Both APIs are idempotent, making a retry safe.
+      await api.save(lang, id);
+      defaultSaved = true;
+      if (!active) return;
+      onDefaultSaved();
+      const added = destination ? await api.addNotebookEntry(destination, lang, id) : undefined;
+      if (!active) return;
+      onSaved({ name, already: !!destination && added === false, custom: !!destination });
+      close();
+    } catch (error) {
+      if (!active) return;
+      const detail = error?.message || 'Please try again.';
+      status.textContent = defaultSaved
+        ? `Saved to Saved words, but could not confirm adding to ${name}: ${detail} It may already have been added; retry is safe.`
+        : `Could not confirm saving to Saved words: ${detail} It may already have been saved; retry is safe.${destination ? ' The personal notebook was not attempted.' : ''}`;
+      busy = false; save.disabled = cancel.disabled = select.disabled = false;
+    } finally { onBusyChange(false); }
+  });
+  Promise.resolve().then(async () => {
+    if (typeof api.getCustomNotebooks !== 'function' || typeof api.addNotebookEntry !== 'function') return [];
+    return api.getCustomNotebooks();
+  }).then(books => {
+    if (!active) return;
+    if (!Array.isArray(books)) throw new Error('Invalid notebook list');
+    for (const book of books) {
+      const option = document.createElement('option'); option.value = book.id; option.textContent = book.name; select.append(option);
+    }
+    status.textContent = books.length ? 'Personal notebooks can contain multiple languages. Saving to one also saves this word to Saved words.' : 'No personal notebooks yet. Create one in Notebook.';
+    save.disabled = false;
+  }).catch(error => {
+    if (!active) return;
+    status.textContent = `Could not load notebooks: ${error?.message || 'Please try again.'} Close and retry.`;
+  });
+  return close;
+}
+
 /** Mount a dictionary search view. Remount after a language change. */
 export async function mountSearch(container, api) {
   const lang = api.language();
   const escape = value => api.escape(String(value ?? ''));
   const unique = `v2-search-${++nextId}`;
   let active = true, generation = 0, page = 0, results = [], submitted = '';
-  let composing = false;
+  let composing = false, closePicker = null;
   const saved = new Map();
   const saving = new Set();
   const langTag = lang === 'cn' ? 'zh-Hans' : lang === 'jp' ? 'ja' : 'ko';
@@ -177,6 +242,7 @@ export async function mountSearch(container, api) {
   const nav = container.querySelector('.search-pagination');
 
   function render() {
+    closePicker?.();
     const start = page * PAGE_SIZE;
     const rows = results.slice(start, start + PAGE_SIZE);
     status.textContent = results.length ? `Results for “${submitted}”: ${start + 1}–${start + rows.length} of ${results.length} matches.` : `No results for “${submitted}”. Try another spelling or search English meanings.`;
@@ -185,8 +251,8 @@ export async function mountSearch(container, api) {
       const reading = lang === 'cn' ? entry.pinyin : lang === 'jp' ? entry.furigana : entry.pronunciation;
       const variant = lang === 'cn' ? (entry.traditional !== entry.simplified ? entry.traditional : '') : lang === 'ko' ? entry.hanja : (Array.isArray(entry.alternatives) ? entry.alternatives.join('、') : entry.alternatives);
       const isSaved = saved.has(entry.id) ? saved.get(entry.id) : !!entry.isSaved;
-      const disabled = isSaved || saving.has(entry.id) || entry.id == null;
-      return `<article class="search-result"><h2 lang="${langTag}">${entry.id != null && typeof api.entryUrl === 'function' ? `<a data-route href="${escape(api.entryUrl(lang, entry.id))}">${escape(word)}</a>` : escape(word)}</h2>${reading ? `<p class="search-reading"${lang === 'jp' ? ' lang="ja"' : ''}>${escape(reading)}</p>` : ''}${variant ? `<p class="search-variant" lang="${lang === 'cn' ? 'zh-Hant' : langTag}">${escape(variant)}</p>` : ''}${entry.meaning ? `<p class="search-meaning" lang="en">${escape(entry.meaning)}</p>` : ''}<button type="button" data-save="${offset}" ${disabled ? 'disabled' : ''} aria-label="${escape(isSaved ? `Saved ${word} to notebook` : `Save ${word} to notebook`)}">${isSaved ? 'Saved' : saving.has(entry.id) ? 'Saving…' : 'Save'}</button></article>`;
+      const disabled = saving.has(entry.id) || entry.id == null;
+      return `<article class="search-result"><h2 lang="${langTag}">${entry.id != null && typeof api.entryUrl === 'function' ? `<a data-route href="${escape(api.entryUrl(lang, entry.id))}">${escape(word)}</a>` : escape(word)}</h2>${reading ? `<p class="search-reading"${lang === 'jp' ? ' lang="ja"' : ''}>${escape(reading)}</p>` : ''}${variant ? `<p class="search-variant" lang="${lang === 'cn' ? 'zh-Hant' : langTag}">${escape(variant)}</p>` : ''}${entry.meaning ? `<p class="search-meaning" lang="en">${escape(entry.meaning)}</p>` : ''}<button type="button" data-save="${offset}" ${disabled ? 'disabled' : ''} aria-label="${escape(isSaved ? `Save ${word} to another notebook` : `Save ${word} to notebook`)}">${saving.has(entry.id) ? 'Saving…' : isSaved ? 'Save elsewhere' : 'Save'}</button></article>`;
     }).join('');
     const totalPages = Math.ceil(results.length / PAGE_SIZE);
     nav.innerHTML = totalPages > 1 ? `<button type="button" data-action="prev" ${page === 0 ? 'disabled' : ''}>Previous</button> <span>Page ${page + 1} of ${totalPages}</span> <button type="button" data-action="next" ${page + 1 >= totalPages ? 'disabled' : ''}>Next</button>` : '';
@@ -198,12 +264,13 @@ export async function mountSearch(container, api) {
         saved.set(entry.id, !!entry.isSaved);
         Promise.resolve().then(() => api.isSaved(lang, entry.id)).then(value => {
           if (!active || saving.has(entry.id) || saved.get(entry.id) === true) return;
-          saved.set(entry.id, !!value); if (value && renderedGeneration === generation) render();
+          saved.set(entry.id, !!value); if (value && renderedGeneration === generation && !closePicker) render();
         }).catch(() => {});
       });
     }
   }
   async function run() {
+    closePicker?.();
     const request = ++generation;
     const raw = input.value;
     const includeEnglish = english.checked;
@@ -231,17 +298,16 @@ export async function mountSearch(container, api) {
     const button = event.target.closest('button');
     if (!button || !container.contains(button)) return;
     const action = button.dataset.action;
-    if (action === 'clear') { ++generation; input.value = ''; results = []; submitted = ''; if (typeof api.setSearchQuery === 'function') api.setSearchQuery(''); page = 0; list.innerHTML = ''; nav.innerHTML = ''; status.textContent = ''; input.focus(); }
+    if (action === 'clear') { closePicker?.(); ++generation; input.value = ''; results = []; submitted = ''; if (typeof api.setSearchQuery === 'function') api.setSearchQuery(''); page = 0; list.innerHTML = ''; nav.innerHTML = ''; status.textContent = ''; input.focus(); }
     else if (action === 'prev' || action === 'next') { page += action === 'prev' ? -1 : 1; render(); }
     else if (button.dataset.save !== undefined) {
       const item = results[page * PAGE_SIZE + Number(button.dataset.save)];
-      if (!item || item.entry.id == null || saving.has(item.entry.id) || saved.get(item.entry.id)) return;
+      if (!item || item.entry.id == null || saving.has(item.entry.id)) return;
+      closePicker?.();
       const id = item.entry.id;
-      const saveGeneration = generation;
-      saving.add(id); render();
-      try { await api.save(lang, id); saved.set(id, true); if (active) api.notify('Saved to notebook.'); }
-      catch (error) { if (active) api.notify(error?.message || 'Could not save to notebook.'); }
-      finally { saving.delete(id); if (active && saveGeneration === generation) render(); }
+      closePicker = openNotebookPicker(button.parentNode, api, lang, id, ({ name, already, custom }) => {
+        if (active) { api.notify(custom ? (already ? `Already in ${name}; saved to Saved words.` : `Saved to ${name} and Saved words.`) : 'Saved to Saved words.'); render(); }
+      }, () => { closePicker = null; }, () => { saved.set(id, true); });
     }
   };
   form.addEventListener('submit', onSubmit);
@@ -250,7 +316,7 @@ export async function mountSearch(container, api) {
   container.addEventListener('click', onClick);
   if (typeof api.searchQuery === 'string' && api.searchQuery.trim()) { input.value = api.searchQuery; run(); }
   return () => {
-    active = false; ++generation;
+    active = false; ++generation; closePicker?.();
     form.removeEventListener('submit', onSubmit);
     input.removeEventListener('compositionstart', onCompositionStart);
     input.removeEventListener('compositionend', onCompositionEnd);

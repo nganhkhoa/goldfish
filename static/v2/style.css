@@ -163,3 +163,8 @@ footer { border-top: 1px solid var(--line); padding: 1.75rem 1rem; text-align: c
   .search-result { padding-right: 0; }
   .search-result button { position: static; margin-top: .6rem; }
 }
+/* Save destination picker is inline, not the result's floating action. */
+.search-result .dictionary-notebook-picker { clear: both; margin-top: .8rem; padding: .8rem; border: 1px solid var(--line); }
+.search-result .dictionary-notebook-picker button { position: static; margin: .4rem .4rem 0 0; }
+.dictionary-notebook-picker label { display: inline-block; }
+.dictionary-notebook-picker p { margin: .5rem 0 0; }

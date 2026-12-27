@@ -44,3 +44,8 @@ body[data-view="notebook"] #content { max-width: none; }
 .notebook-view .pinyin { font-family: 'Noto Sans', Arial, sans-serif; font-variant-ligatures: none; }
 .notebook-view .tone-1 { color:var(--tone-1); } .notebook-view .tone-2 { color:var(--tone-2); }
 .notebook-view .tone-3 { color:var(--tone-3); } .notebook-view .tone-4 { color:var(--tone-4); } .notebook-view .tone-5 { color:var(--tone-5); }
+
+.notebook-collections { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; margin: 0 0 1rem; }
+.notebook-collections label { display: inline-flex; flex-direction: column; gap: .2rem; }
+.notebook-collections p { flex-basis: 100%; margin: .25rem 0; }
+.notebook-collections input, .notebook-collections select { max-width: min(100%, 24rem); }

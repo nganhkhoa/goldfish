@@ -1,3 +1,5 @@
+import { openNotebookPicker } from './search.js';
+
 // Standalone dictionary entry view. The host owns routing and dictionary setup.
 const languages = { cn: 'Chinese', jp: 'Japanese', ko: 'Korean' };
 const languageTags = { cn: 'zh-Hans', jp: 'ja', ko: 'ko' };
@@ -16,8 +18,8 @@ function text(value) {
 
 /** Mount an entry by language and exact ID. Returns a cleanup function. */
 export async function mountEntry(container, api, { lang, id } = {}) {
-  let active = true;
-  const cleanup = () => { active = false; };
+  let active = true, closePicker = null;
+  const cleanup = () => { active = false; closePicker?.(); };
   lang = lang === 'ja' ? 'jp' : lang === 'kr' ? 'ko' : lang;
   const view = node('section', null, 'entry-view');
   const loadingTitle = node('h1', 'Dictionary entry');
@@ -71,7 +73,9 @@ export async function mountEntry(container, api, { lang, id } = {}) {
   save.type = 'button';
   const copy = node('button', 'Copy entry link', 'entry-copy');
   copy.type = 'button';
-  actions.append(save, copy);
+  const addElsewhere = node('button', 'Save to a notebook…', 'entry-add-elsewhere');
+  addElsewhere.type = 'button'; addElsewhere.hidden = true;
+  actions.append(save, addElsewhere, copy);
   hero.append(actions);
   const actionStatus = node('div', null, 'entry-action-status');
   const saveStatus = node('p', '', 'entry-save-status');
@@ -151,10 +155,10 @@ export async function mountEntry(container, api, { lang, id } = {}) {
   // Keep the state unknown until the lookup completes: otherwise a slow or
   // failed lookup could turn an intended save into an unconfirmed removal.
   let state = 'checking';
-  let confirming = false;
+  let confirming = false, pickerBusy = false;
   const confirmation = node('div', null, 'entry-save-confirmation');
   confirmation.hidden = true;
-  confirmation.append(node('p', 'Remove this word from your notebook? This deletes its notebook records and metadata, including notes and schedules stored in those records. Re-saving adds it again, but deleted notes and metadata cannot be restored.'));
+  confirmation.append(node('p', 'Remove this word from Saved words? This deletes its saved-word records and metadata, including notes and schedules stored in those records. Personal notebooks are unchanged. Re-saving cannot restore deleted metadata.'));
   const confirmRemove = node('button', 'Confirm removal');
   confirmRemove.type = 'button';
   const cancelRemove = node('button', 'Cancel');
@@ -164,11 +168,13 @@ export async function mountEntry(container, api, { lang, id } = {}) {
 
   function renderSave() {
     if (!active) return;
-    save.disabled = state === 'checking' || state === 'saving' || state === 'removing' || confirming;
+    save.disabled = state === 'checking' || state === 'saving' || state === 'removing' || confirming || pickerBusy;
     save.textContent = state === 'checking' ? 'Checking notebook…' :
       state === 'saving' ? 'Saving…' : state === 'removing' ? 'Removing…' :
-      state === 'saved' ? 'Remove from notebook' : state === 'unsaved' ? 'Save to notebook' : 'Retry notebook status';
+      state === 'saved' ? 'Remove from Saved words' : state === 'unsaved' ? 'Save to notebook' : 'Retry notebook status';
     confirmation.hidden = !confirming;
+    addElsewhere.hidden = state !== 'saved';
+    addElsewhere.disabled = confirming || pickerBusy;
     confirmRemove.disabled = cancelRemove.disabled = state === 'removing';
   }
 
@@ -191,30 +197,28 @@ export async function mountEntry(container, api, { lang, id } = {}) {
     renderSave();
   }
 
+  function showPicker() {
+    closePicker?.();
+    saveStatus.textContent = '';
+    closePicker = openNotebookPicker(actionStatus, api, lang, entry.id, ({ name, already, custom }) => {
+      saveStatus.textContent = custom ? (already ? `Already in ${name}; saved to Saved words.` : `Saved to ${name} and Saved words.`) : 'Saved to Saved words.';
+      renderSave();
+    }, () => { closePicker = null; }, () => { state = 'saved'; renderSave(); }, busy => { pickerBusy = busy; renderSave(); });
+  }
+  addElsewhere.addEventListener('click', showPicker);
+
   save.addEventListener('click', async () => {
     if (!active || confirming) return;
     if (state === 'unknown') { await checkSaved(); return; }
     if (state === 'saved') {
+      closePicker?.();
       confirming = true;
       saveStatus.textContent = '';
       renderSave();
       return;
     }
     if (state !== 'unsaved') return;
-    state = 'saving';
-    saveStatus.textContent = '';
-    renderSave();
-    try {
-      await api.save(lang, entry.id);
-      if (!active) return;
-      state = 'saved';
-      saveStatus.textContent = 'Saved to notebook.';
-    } catch (_) {
-      if (!active) return;
-      state = 'unknown';
-      saveStatus.textContent = 'Could not save to notebook. The notebook may have changed; retry the status check.';
-    }
-    renderSave();
+    showPicker();
   });
   cancelRemove.addEventListener('click', () => {
     if (!active || state !== 'saved' || !confirming) return;

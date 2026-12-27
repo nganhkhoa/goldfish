@@ -19,8 +19,8 @@ await click('home'); await click('study-notebook'); assert.match(c.innerHTML, /ä
 let state = await store.loadLearning(); assert.equal(Object.keys(state.v2Learning.profiles.cn.schedules).length, 2);
 unmount(); unmount = await mountLearn(c, api); await click('start-words'); assert.match(c.innerHTML, /No new tagged entries/);
 await click('home'); await click('study-notebook'); await click('review-word', '42');
-await submit('answer', {answer:'wrong'}); assert.match(c.innerHTML, /Not an exact match/); await click('grade-incorrect');
-await submit('answer', {answer:'ni3 hao3'}); assert.match(c.innerHTML, /Matched/); await click('grade-correct');
+await click('reveal-card'); assert.match(c.innerHTML, /hello/); await click('rate-again');
+await click('reveal-card'); assert.match(c.innerHTML, /ni3 hao3/); await click('rate-good');
 await click('home'); await click('study-notebook'); assert.match(c.innerHTML, /All checks attempted/);
 state = await store.loadLearning(); assert.equal(state.v2Learning.profiles.cn.schedules[JSON.stringify(['word','42','meaning'])].stage, 0);
 assert.equal(state.v2Learning.profiles.cn.schedules[JSON.stringify(['word','42','reading'])].stage, 1);

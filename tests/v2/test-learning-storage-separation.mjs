@@ -47,9 +47,9 @@ test('learning checks and dictionary notebook remain independent across sessions
     assert.deepEqual(await store.getNotebook(), savedNotebook);
     await click('home'); assert.match(c.innerHTML, /2 prompts due/);
     await click('start-reviews'); assert.match(c.innerHTML, /Meaning \(English\)/);
-    await submit('answer', { answer: 'hello' }); assert.match(c.innerHTML, /Matched\./); await click('grade-correct');
+    await click('reveal-card'); assert.match(c.innerHTML, /hello/); await click('rate-good');
     assert.match(c.innerHTML, /Reading \(numbered pinyin/);
-    await submit('answer', { answer: 'ni3 hao3' }); assert.match(c.innerHTML, /Matched\./); await click('grade-correct');
+    await click('reveal-card'); assert.match(c.innerHTML, /ni3 hao3/); await click('rate-good');
     assert.match(c.innerHTML, /Session complete/);
     const learning = await store.loadLearningWithVersion();
     assert.equal(learning.state.v2Learning.profiles.cn.schedules[key].stage, 1);
@@ -64,7 +64,7 @@ test('learning checks and dictionary notebook remain independent across sessions
     assert.match(c.innerHTML, /你好/); assert.match(c.innerHTML, /All checks attempted/);
     await click('review-word', '42'); // Explicit word review also allows future prompts.
     assert.match(c.innerHTML, /Review/);
-    await submit('answer', { answer: 'hello' }); await click('grade-correct');
+    await click('reveal-card'); await click('rate-good');
     const after = await store.loadLearningWithVersion();
     assert.equal(after.state.v2Learning.profiles.cn.schedules[key].stage, 2);
     assert.deepEqual(await store.getNotebook(), []);

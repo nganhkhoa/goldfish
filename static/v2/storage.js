@@ -448,6 +448,171 @@ export function createStorage(options = {}) {
     current.state = copy; current.generation++;
     store.put(current, 'learning'); await done; return current.generation;
   }
+  // User-created collections live in the learning snapshot, not the legacy
+  // Dictionary/note store. Consequently legacy saves and schedules stay intact,
+  // and the existing learning backup/restore includes these collections.
+  const notebookLevels = { cn: [1, 2, 3, 4, 5, 6, 7], jp: [5, 4, 3, 2, 1], ko: [1, 2] };
+  function notebookData(root) {
+    let data = root.v2Notebooks;
+    if (data === undefined) return { version: 2, notebooks: [], levelSkips: [] };
+    const validEntry = item => item && typeof item === 'object' && !Array.isArray(item) &&
+      ((typeof item.wordId === 'string' && item.wordId.length > 0 && item.wordId.length <= 1024) ||
+       (typeof item.wordId === 'number' && Number.isFinite(item.wordId))) && typeof item.skipped === 'boolean';
+    const distinctEntries = (entries, mixed = false) => Array.isArray(entries) && entries.every(e =>
+      validEntry(e) && (!mixed || ['cn', 'jp', 'ko'].includes(e.language))) &&
+      new Set(entries.map(e => JSON.stringify(mixed ? [e.language, e.wordId] : e.wordId))).size === entries.length;
+    if (!data || typeof data !== 'object' || Array.isArray(data) || ![1, 2].includes(data.version) ||
+        !Array.isArray(data.notebooks) || !Array.isArray(data.levelSkips) ||
+        data.notebooks.some(n => !n || typeof n !== 'object' || typeof n.id !== 'string' || !n.id ||
+          (data.version === 1 && !['cn', 'jp', 'ko'].includes(n.language)) ||
+          typeof n.name !== 'string' || !n.name.trim() || n.name.length > 120 || !distinctEntries(n.entries, data.version === 2)) ||
+        new Set(data.notebooks.map(n => n.id)).size !== data.notebooks.length ||
+        data.levelSkips.some(s => !s || typeof s !== 'object' || !Object.hasOwn(notebookLevels, s.language) ||
+          !notebookLevels[s.language].includes(s.level) || !distinctEntries(s.entries) || s.entries.some(e => !e.skipped)) ||
+        new Set(data.levelSkips.map(s => JSON.stringify([s.language, s.level]))).size !== data.levelSkips.length) {
+      throw fail('INVALID_NOTEBOOK_DATA', 'Notebook collections have an unsupported or malformed format; no changes were made.');
+    }
+    // Upgrade v1 collections in memory and commit with the next actual change,
+    // in the same transaction as that change. A read or a failed write leaves
+    // the original state intact; old backups can be restored and upgraded too.
+    if (data.version === 1) {
+      data = { ...data, version: 2, notebooks: data.notebooks.map(n => {
+        const { language: lang, ...rest } = n;
+        return { ...rest, entries: n.entries.map(e => ({ ...e, language: lang })) };
+      }) };
+    }
+    return data;
+  }
+  function notebookName(name) {
+    if (typeof name !== 'string' || !name.trim() || name.trim().length > 120) throw fail('INVALID_NOTEBOOK_NAME', 'Notebook name must contain 1–120 characters.');
+    return name.trim();
+  }
+  function notebookById(data, id) {
+    const found = data.notebooks.find(n => n.id === id);
+    if (!found) throw fail('NOTEBOOK_NOT_FOUND', 'Notebook not found.');
+    return found;
+  }
+  // The read and write happen in one IndexedDB transaction. Other tabs and
+  // learning writes are serialized, and every change advances the same CAS
+  // generation used by Learn and the backup dirty/conflict checks.
+  async function changeNotebooks(update) {
+    const db = await learning(), tx = db.transaction(LEARNING_STORE, 'readwrite'), done = completed(tx), store = tx.objectStore(LEARNING_STORE);
+    try {
+      const current = await request(store.get('learning')) || { state: {}, generation: 0, known: null };
+      if (!Number.isSafeInteger(current.generation) || current.generation < 0 || current.generation >= Number.MAX_SAFE_INTEGER) throw fail('INVALID_LEARNING', 'Invalid local learning generation.');
+      const root = validateJson(current.state), data = notebookData(root);
+      const { changed, value } = update(data);
+      if (changed) {
+        root.v2Notebooks = data;
+        current.state = validateJson(root); current.generation++;
+        await request(store.put(current, 'learning'));
+      }
+      await done; return value;
+    } catch (error) {
+      try { tx.abort(); } catch (_) {}
+      await done.catch(() => {}); throw error;
+    }
+  }
+  // Every notebook is available in every language. The optional old language
+  // argument is accepted but never filters the list, for transitional callers.
+  async function getCustomNotebooks(lang) {
+    if (lang !== undefined) language(lang);
+    return notebookData((await loadLearningWithVersion()).state).notebooks;
+  }
+  async function createNotebook(name, legacyName) {
+    // Older clients supplied (language, name); do not restrict the collection.
+    if (legacyName !== undefined) { language(name); name = legacyName; }
+    name = notebookName(name);
+    const notebook = { id: uuid(), name, entries: [] };
+    return changeNotebooks(data => { data.notebooks.push(notebook); return { changed: true, value: notebook }; });
+  }
+  async function renameNotebook(id, name) {
+    name = notebookName(name);
+    return changeNotebooks(data => { const n = notebookById(data, id), changed = n.name !== name; n.name = name; return { changed, value: n }; });
+  }
+  async function deleteNotebook(id) {
+    return changeNotebooks(data => { const n = notebookById(data, id); data.notebooks.splice(data.notebooks.indexOf(n), 1); return { changed: true, value: true }; });
+  }
+  async function addNotebookEntry(id, lang, wordId) {
+    lang = language(lang); wordId = wordKey(wordId);
+    return changeNotebooks(data => {
+      const n = notebookById(data, id), existing = n.entries.find(e => e.language === lang && e.wordId === wordId);
+      if (existing) return { changed: false, value: false };
+      n.entries.push({ language: lang, wordId, skipped: false }); return { changed: true, value: true };
+    });
+  }
+  async function removeNotebookEntry(id, lang, wordId) {
+    lang = language(lang); wordId = wordKey(wordId);
+    return changeNotebooks(data => {
+      const entries = notebookById(data, id).entries, index = entries.findIndex(e => e.language === lang && e.wordId === wordId);
+      if (index < 0) return { changed: false, value: false };
+      entries.splice(index, 1); return { changed: true, value: true };
+    });
+  }
+  async function setNotebookEntrySkipped(id, lang, wordId, skipped) {
+    lang = language(lang); wordId = wordKey(wordId);
+    if (typeof skipped !== 'boolean') throw fail('INVALID_SKIP', 'Skipped must be true or false.');
+    return changeNotebooks(data => {
+      const entry = notebookById(data, id).entries.find(e => e.language === lang && e.wordId === wordId);
+      if (!entry) throw fail('NOTEBOOK_ENTRY_NOT_FOUND', 'Word is not in this notebook.');
+      const changed = entry.skipped !== skipped; entry.skipped = skipped; return { changed, value: changed };
+    });
+  }
+  function checkLevel(lang, level) {
+    lang = language(lang);
+    if (!notebookLevels[lang].includes(level)) throw fail('INVALID_LEVEL', 'Unsupported level for this language.');
+    return lang;
+  }
+  async function setLevelEntrySkipped(lang, level, wordId, skipped) {
+    lang = checkLevel(lang, level); wordId = wordKey(wordId);
+    if (typeof skipped !== 'boolean') throw fail('INVALID_SKIP', 'Skipped must be true or false.');
+    return changeNotebooks(data => {
+      let group = data.levelSkips.find(s => s.language === lang && s.level === level);
+      const index = group ? group.entries.findIndex(e => e.wordId === wordId) : -1;
+      if (skipped === (index >= 0)) return { changed: false, value: false };
+      if (skipped) {
+        if (!group) { group = { language: lang, level, entries: [] }; data.levelSkips.push(group); }
+        group.entries.push({ wordId, skipped: true });
+      } else {
+        group.entries.splice(index, 1);
+        if (!group.entries.length) data.levelSkips.splice(data.levelSkips.indexOf(group), 1);
+      }
+      return { changed: true, value: true };
+    });
+  }
+  // Universal level collections are derived, never copied into personal saves.
+  // Caller supplies the same corrections used by Learn. Sets are a presentation
+  // grouping, not persistent identities: dictionary updates can change them.
+  async function getLevelNotebook(lang, level, { setSize = 20, corrections = {} } = {}) {
+    lang = checkLevel(lang, level);
+    if (!Number.isSafeInteger(setSize) || setSize < 1 || setSize > 500) throw fail('INVALID_SET_SIZE', 'Set size must be between 1 and 500.');
+    const [entries, root] = await Promise.all([getEntries(lang), loadLearning()]);
+    const data = notebookData(root), skips = data.levelSkips.find(s => s.language === lang && s.level === level)?.entries || [];
+    const skipped = new Set(skips.map(e => JSON.stringify(e.wordId)));
+    const has = (map, key) => map && Object.hasOwn(map, key);
+    const getLevel = e => {
+      const stored = Number(e[lang === 'cn' ? 'hsk' : lang === 'jp' ? 'jlpt' : 'topik']) || 0;
+      const word = String((lang === 'cn' ? e.simplified : e.word) || '').trim(), id = String(e.id);
+      if (lang === 'jp') {
+        if (!stored) return 0;
+        const exp = corrections.japaneseLevelExpressionOverrides, ent = corrections.japaneseLevelEntryOverrides, words = corrections.japaneseLevelWordOverrides;
+        const alias = id.startsWith('jmdict:') ? (has(ent, id) ? ent[id] : 0) : (has(words, word) ? words[word] : 0);
+        return Math.max(stored, has(exp, word) ? exp[word] : 0, alias);
+      }
+      if (lang === 'cn') {
+        if (has(corrections.chineseLevelEntryOverrides, id)) return corrections.chineseLevelEntryOverrides[id];
+        if (has(corrections.chineseLevelWordOverrides, word)) return corrections.chineseLevelWordOverrides[word];
+      } else {
+        const key = word.replace(/\p{Decimal_Number}+$/u, '');
+        if (has(corrections.koreanLevelWordOverrides, key)) return corrections.koreanLevelWordOverrides[key];
+      }
+      return stored;
+    };
+    const members = entries.filter(e => e && e.id != null && getLevel(e) === level).map(e => ({ wordId: e.id, skipped: skipped.has(JSON.stringify(e.id)) }));
+    const sets = [];
+    for (let i = 0; i < members.length; i += setSize) sets.push({ number: sets.length + 1, entries: members.slice(i, i + setSize) });
+    return { language: lang, level, total: members.length, sets };
+  }
   async function signIn() {
     const oauth = globalThis.google?.accounts?.oauth2;
     if (!oauth?.initTokenClient) throw fail('AUTH_UNAVAILABLE', 'Load Google Identity Services before signing in.');
@@ -779,7 +944,7 @@ export function createStorage(options = {}) {
     learningPromise?.then(db => db.close()).catch(() => {});
     dictPromise = null; learningPromise = null;
   }
-  return { getEntries, getNotebook, save, unsave, isSaved, dictionaryStatus, installDictionaries, updateJapaneseDictionary,
+  return { getEntries, getNotebook, save, unsave, isSaved, getCustomNotebooks, createNotebook, renameNotebook, deleteNotebook, addNotebookEntry, removeNotebookEntry, setNotebookEntrySkipped, setLevelEntrySkipped, getLevelNotebook, dictionaryStatus, installDictionaries, updateJapaneseDictionary,
     loadLearning, loadLearningWithVersion, saveLearning, learningStatus, signIn, signOut, inspectLearning, backupLearning,
     listLearningBackups, previewLearningRestore, restoreLearning, abandonPendingLearningBackup, syncLearning, close };
 }
