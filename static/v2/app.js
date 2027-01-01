@@ -1,14 +1,17 @@
 import { presentJapaneseEntry } from './japanese-reading.js?v=20261228-4';
-import { createStorage } from './storage.js?v=20261228-4';
+import { createStorage } from './storage.js?v=20270101-kanji-groups';
 import { mountSearch } from './search.js';
-import { mountLearn } from './learn.js?v=20261228-4';
+import { mountLearn } from './learn.js?v=20270101-kanji-groups';
 import { japaneseLevelReadingOverrides, japaneseEntryReadingOverrides } from './jlpt-overrides.js?v=20261228-4';
 import { chineseLevelEntryOverrides, chineseLevelWordOverrides, koreanLevelWordOverrides } from './other-level-overrides.js?v=20261228-4';
 import { mountReader } from './reader.js';
 import { mountEntry } from './entry.js?v=20261228-4';
-import { mountNotebook } from './notebook.js';
+import { hskCharacters } from './hsk-character-list.js';
+import { joyoKanji } from './joyo-kanji-list.js';
+import { joyoGrades, jlptKanji } from './japanese-kanji-groups.js';
+import { mountNotebook } from './notebook.js?v=20270101-kanji-groups';
 
-const store = createStorage();
+const store = createStorage({ hskCharacters, joyoKanji, joyoGrades, jlptKanji });
 const content = document.querySelector('#content');
 const setup = document.querySelector('#setup');
 const notice = document.querySelector('#notice');

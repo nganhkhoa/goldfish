@@ -87,8 +87,8 @@ export function mountNotebook(container, api) {
   let confirmation = null, message = '', busy = false;
   // View order is local to this browser, separate from notebook membership and learning.
   const viewOrders = new Map();
-  const viewKey = () => JSON.stringify([collection.kind, selectedLanguage, collection.kind === 'custom' ? collection.id : collection.kind === 'level' ? collection.level : null]);
-  const itemKey = item => validId(item.id) ? JSON.stringify([item.lang, typeof item.id, item.id]) : null;
+  const viewKey = () => JSON.stringify([collection.kind, selectedLanguage, collection.kind === 'custom' ? collection.id : ['level', 'character'].includes(collection.kind) ? collection.level : null]);
+  const itemKey = item => item.character ? JSON.stringify(['character', item.character]) : validId(item.id) ? JSON.stringify([item.lang, typeof item.id, item.id]) : null;
   function orderItems(items) {
     const key = viewKey();
     let order = viewOrders.get(key);
@@ -116,20 +116,21 @@ export function mountNotebook(container, api) {
     if (!active) return;
     const total = results.length;
     const label = collection.kind === 'saved' ? 'saved ' : '';
-    status.textContent = message || (groups.length ? `${total} ${label}${total === 1 ? 'word' : 'words'} match${total === 1 ? 'es' : ''}.` : collection.kind === 'saved' ? `No saved ${LANGUAGES[selectedLanguage] || ''} words yet.` : 'No words in this selection.');
+    const unit = collection.kind === 'character' ? 'character' : 'word';
+    status.textContent = message || (groups.length ? `${total} ${label}${unit}${total === 1 ? '' : 's'} match${total === 1 ? 'es' : ''}.` : collection.kind === 'saved' ? `No saved ${LANGUAGES[selectedLanguage] || ''} words yet.` : 'No words in this selection.');
     list.replaceChildren();
     shuffle.disabled = groups.length < 2 || pending.size > 0 || busy;
     saveView.disabled = !groups.length || pending.size > 0 || busy;
-    if (!total && groups.length) list.append(node('p', 'No words match your search.'));
+    if (!total && groups.length) list.append(node('p', collection.kind === 'character' ? 'No characters match your search.' : 'No words match your search.'));
     for (const item of results) {
       const { lang, id, records, entry, dictionaryState, ambiguous } = item;
       const article = node('article', null, 'notebook-item');
       const word = entry && text(lang === 'cn' ? text(entry.simplified) || entry.traditional : entry.word);
-      const title = word || `Unavailable entry (${text(id) || 'invalid ID'})`;
+      const title = word || item.character || `Unavailable entry (${text(id) || 'invalid ID'})`;
       const card = node('button', null, 'notebook-flip'); card.type = 'button';
       const front = node('span', null, 'notebook-front'), back = node('span', null, 'notebook-back');
       const wordNode = node('span', title, 'notebook-word');
-      if (word) wordNode.lang = lang === 'cn' ? (text(entry.simplified) ? 'zh-Hans' : 'zh-Hant') : lang === 'jp' ? 'ja' : 'ko';
+      if (word || item.character) wordNode.lang = lang === 'cn' ? (text(entry?.simplified) || item.character ? 'zh-Hans' : 'zh-Hant') : lang === 'jp' ? 'ja' : 'ko';
       front.append(wordNode);
       const reading = entry && text(lang === 'cn' ? entry.pinyin : lang === 'jp' ? entry.furigana : entry.pronunciation);
       if (reading) front.append(lang === 'cn' ? pinyinNode(reading) : node('span', reading, 'notebook-reading'));
@@ -150,8 +151,9 @@ export function mountNotebook(container, api) {
       if (entry) {
         if (ambiguous) article.append(node('p', 'Entry link unavailable: the dictionary has ambiguous IDs.', 'notebook-warning'));
       } else {
-        article.append(node('p', dictionaryState === 'error' ? 'Dictionary could not be loaded. Reload to try again; this saved record is unchanged.' : dictionaryState === 'empty' ? 'Dictionary is not installed. This saved record is unchanged.' : !LANGUAGES[lang] ? 'This language is not supported by this view. The saved record is unchanged.' : 'Dictionary entry not found. It may belong to a different dictionary version; the saved record is unchanged.', 'notebook-warning'));
+        article.append(node('p', item.character ? (dictionaryState === 'empty' ? `${LANGUAGES[lang]} dictionary is not installed; this character remains in the list.` : 'No usable, unambiguous standalone dictionary entry for this character.') : dictionaryState === 'error' ? 'Dictionary could not be loaded. Reload to try again; this saved record is unchanged.' : dictionaryState === 'empty' ? 'Dictionary is not installed. This saved record is unchanged.' : !LANGUAGES[lang] ? 'This language is not supported by this view. The saved record is unchanged.' : 'Dictionary entry not found. It may belong to a different dictionary version; the saved record is unchanged.', 'notebook-warning'));
       }
+      if (item.matches > 1) article.append(node('p', `One of ${item.matches} standalone dictionary entries shown; other readings and senses are omitted.`, 'notebook-warning'));
       const disclosure = node('details', null, 'notebook-details');
       disclosure.open = confirmation === item;
       disclosure.append(node('summary', collection.kind === 'saved' ? 'Details & removal' : 'Details & collection actions'));
@@ -179,6 +181,11 @@ export function mountNotebook(container, api) {
         skip.setAttribute('aria-label', `${item.skipped ? 'Include' : 'Skip'} ${title} in this collection`);
         skip.addEventListener('click', () => mutateCollection(async () => {
           if (collection.kind === 'custom') await api.setNotebookEntrySkipped(collection.id, lang, id, !item.skipped);
+          else if (collection.kind === 'character') {
+            if (selectedSet === 'joyoKanji') await api.setJoyoEntrySkipped(item.character, !item.skipped);
+            else if (selectedSet === 'jlptKanji') await api.setJlptKanjiEntrySkipped(collection.level, item.character, !item.skipped);
+            else await api.setCharacterEntrySkipped(collection.level, item.character, !item.skipped);
+          }
           else await api.setLevelEntrySkipped(selectedLanguage, collection.level, id, !item.skipped);
         }, 'Collection updated.'));
         if (item.skipped) disclosure.append(node('p', 'Skipped in this collection. This does not change learning schedules.', 'notebook-warning'));
@@ -325,6 +332,9 @@ export function mountNotebook(container, api) {
   // Collections are independent of the legacy saved-word list and learning schedules.
   const supportsCollections = ['getCustomNotebooks', 'createNotebook', 'renameNotebook', 'deleteNotebook', 'addNotebookEntry', 'removeNotebookEntry', 'setNotebookEntrySkipped', 'getLevelNotebook', 'setLevelEntrySkipped'].every(key => typeof api[key] === 'function');
   const levels = { cn: [1, 2, 3, 4, 5, 6, 7], jp: [5, 4, 3, 2, 1], ko: [1, 2] };
+  const characterName = level => `HSK ${level} characters`;
+  const joyoGradeName = grade => grade === 7 ? 'Secondary school (remaining Jōyō)' : `Grade ${grade} Jōyō kanji`;
+  const collectionLevelName = () => collection.kind === 'character' ? (selectedSet === 'joyoKanji' ? joyoGradeName(collection.level) : selectedSet === 'jlptKanji' ? `JLPT N${collection.level} kanji` : characterName(collection.level)) : levelName(collection.level);
   const levelName = level => selectedLanguage === 'cn' ? (level === 7 ? 'HSK 7–9' : `HSK ${level}`) : selectedLanguage === 'jp' ? `JLPT N${level}` : `TOPIK ${level === 1 ? 'I (A)' : 'II (B)'}`;
   async function mutateCollection(action, success) {
     if (busy || !active) return;
@@ -343,9 +353,12 @@ export function mountNotebook(container, api) {
     custom: ['Custom notebooks', 'Make your own collections across languages.'],
     hsk: ['HSK', 'Chinese vocabulary by HSK level.'],
     jlpt: ['JLPT', 'Japanese vocabulary by JLPT level.'],
-    topik: ['TOPIK', 'Korean vocabulary by TOPIK level.']
+    topik: ['TOPIK', 'Korean vocabulary by TOPIK level.'],
+    ...(typeof api.getJoyoNotebook === 'function' && typeof api.setJoyoEntrySkipped === 'function' ? { joyoKanji: ['Jōyō kanji', 'The 2,136 characters in the 2010 Japanese Cabinet Notice.'] } : {}),
+    ...(typeof api.getJlptKanjiNotebook === 'function' && typeof api.setJlptKanjiEntrySkipped === 'function' ? { jlptKanji: ['JLPT kanji (unofficial)', 'Approximate JLPT study levels, separate from JLPT vocabulary.'] } : {}),
+    ...(typeof api.getCharacterNotebook === 'function' && typeof api.setCharacterEntrySkipped === 'function' ? { hskCharacters: ['HSK characters', 'Characters first used in HSK levels 1–6, from Huamake.'] } : {})
   };
-  const setLanguage = { hsk: 'cn', jlpt: 'jp', topik: 'ko' };
+  const setLanguage = { hsk: 'cn', jlpt: 'jp', topik: 'ko', hskCharacters: 'cn', joyoKanji: 'jp', jlptKanji: 'jp' };
   function goTo(next, set) {
     if (busy || pending.size) return;
     page = next;
@@ -373,7 +386,7 @@ export function mountNotebook(container, api) {
     }
     if (inWords) {
       nav.append(node('span', '›', 'notebook-separator'));
-      const title = collection.kind === 'saved' ? `${LANGUAGES[selectedLanguage]} saved words` : collection.kind === 'custom' ? (customNotebooks.find(book => book.id === collection.id)?.name || 'Notebook') : levelName(collection.level);
+      const title = collection.kind === 'saved' ? `${LANGUAGES[selectedLanguage]} saved words` : collection.kind === 'custom' ? (customNotebooks.find(book => book.id === collection.id)?.name || 'Notebook') : collectionLevelName();
       crumb(title, null, true);
     }
     collections.append(nav);
@@ -402,7 +415,9 @@ export function mountNotebook(container, api) {
         if (!customNotebooks.length) collections.append(node('p', 'No custom notebooks yet. Create one below.', 'notebook-intro'));
       } else {
         selectedLanguage = setLanguage[selectedSet];
-        for (const level of levels[selectedLanguage]) grid.append(tile(levelName(level), 'Open level notebook', () => { collection = { kind: 'level', level }; goTo('words'); }));
+        if (selectedSet === 'joyoKanji') for (const level of [1, 2, 3, 4, 5, 6, 7]) grid.append(tile(joyoGradeName(level), 'Open character notebook', () => { collection = { kind: 'character', level }; goTo('words'); }));
+        else if (selectedSet === 'jlptKanji') for (const level of [5, 4, 3, 2, 1]) grid.append(tile(`JLPT N${level} kanji`, 'Open unofficial character notebook', () => { collection = { kind: 'character', level }; goTo('words'); }));
+        else for (const level of (selectedSet === 'hskCharacters' ? [1, 2, 3, 4, 5, 6] : levels[selectedLanguage])) grid.append(tile(selectedSet === 'hskCharacters' ? characterName(level) : levelName(level), 'Open level notebook', () => { collection = { kind: selectedSet === 'hskCharacters' ? 'character' : 'level', level }; goTo('words'); }));
       }
       collections.append(grid);
       if (selectedSet === 'custom') {
@@ -414,7 +429,7 @@ export function mountNotebook(container, api) {
       }
       return;
     }
-    const title = collection.kind === 'saved' ? `${LANGUAGES[selectedLanguage]} saved words` : collection.kind === 'custom' ? (customNotebooks.find(book => book.id === collection.id)?.name || 'Notebook') : levelName(collection.level);
+    const title = collection.kind === 'saved' ? `${LANGUAGES[selectedLanguage]} saved words` : collection.kind === 'custom' ? (customNotebooks.find(book => book.id === collection.id)?.name || 'Notebook') : collectionLevelName();
     collections.append(node('h2', title));
     if (collection.kind === 'custom') {
       const book = customNotebooks.find(n => n.id === collection.id);
@@ -442,6 +457,12 @@ export function mountNotebook(container, api) {
       const remove = node('button', 'Delete notebook'); remove.type = 'button'; remove.disabled = busy;
       remove.addEventListener('click', () => { if (confirm(`Delete “${book.name}”? Saved words and learning progress will not be deleted.`)) void mutateCollection(async () => { await api.deleteNotebook(book.id); collection = { kind: 'saved' }; page = 'notebooks'; rememberCollection(); }, 'Notebook deleted; saved words and learning are unchanged.'); });
       manageActions.append(renameLabel, rename, remove); manage.append(manageActions); collections.append(manage);
+    } else if (collection.kind === 'character') {
+      const joyo = selectedSet === 'joyoKanji';
+      collections.append(node('p', selectedSet === 'jlptKanji' ? 'Unofficial approximate JLPT kanji levels from kanji-data (Jonathan Waller’s JLPT Resources); not an official exam syllabus. Exact primary standalone dictionary entries only; other readings and senses may be missing. Skips are independent of Jōyō and other collections.' : joyo ? 'Source: the 2010 Japanese Cabinet Notice, grouped using the 2017 school curriculum. The secondary group contains remaining Jōyō, not a specific grade. Within each group, Cabinet Notice order is preserved. Only exact primary standalone Japanese dictionary entries are matched; alternatives and variant forms are not inferred. One entry per character is selected, so readings and senses may be incomplete. Unavailable characters cannot be studied. Skips are independent of other collections and schedules.' : 'Source: Huamake, characters first used in the New HSK levels 1–6; distinct from this app’s HSK 3.0 word tags. One standalone dictionary entry per character is selected; readings and senses may be incomplete. Unavailable characters cannot be studied until a matching dictionary entry is installed. Skips are independent of other collections and schedules.', 'notebook-help'));
+      const sourceLink = node('a', selectedSet === 'jlptKanji' ? 'View unofficial JLPT source' : joyo ? 'View official Jōyō source' : 'View Huamake source'); sourceLink.href = selectedSet === 'jlptKanji' ? 'https://github.com/davidluzgouveia/kanji-data' : joyo ? 'https://www.bunka.go.jp/kokugo_nihongo/sisaku/joho/joho/kijun/naikaku/kanji/' : 'https://huamake.com/1to6Lists.htm'; collections.append(sourceLink);
+      if (joyo) { const gradeLink = node('a', 'View school grade allocation'); gradeLink.href = 'https://jp-cos.github.io/821/0000100000000'; collections.append(document.createTextNode(' · '), gradeLink); }
+      if (levelData) collections.append(node('p', `${levelData.total} characters · ${levelData.available} available dictionary entries.`, 'notebook-intro'));
     } else if (collection.kind === 'level') {
       collections.append(node('p', 'Universal level lists are derived from dictionary tags and are approximate, not official curricula. Sets may change when dictionaries are updated. Skips here do not change learning schedules.', 'notebook-help'));
       if (levelData) collections.append(node('p', `${levelData.total} words in ${levelName(collection.level)}.`, 'notebook-intro'));
@@ -466,7 +487,11 @@ export function mountNotebook(container, api) {
       if (collection.kind === 'saved') { levelData = null; drawCollections(); await load(); return; }
       let members;
       if (collection.kind === 'custom') { levelData = null; members = (books.find(n => n.id === collection.id)?.entries || []).filter(e => canonical(e.language) === selectedLanguage); }
-      else {
+      else if (collection.kind === 'character') {
+        levelData = selectedSet === 'joyoKanji' ? await api.getJoyoNotebook(collection.level) : selectedSet === 'jlptKanji' ? await api.getJlptKanjiNotebook(collection.level) : await api.getCharacterNotebook(collection.level);
+        if (!active || current !== loadRevision) return;
+        members = levelData.entries;
+      } else {
         levelData = await api.getLevelNotebook(selectedLanguage, collection.level, { corrections: api.levelCorrections || {} });
         if (!active || current !== loadRevision) return;
         // The storage API chunks level results; this view always shows the entire notebook.
@@ -474,7 +499,7 @@ export function mountNotebook(container, api) {
       }
       groups = orderItems(members.map(member => {
         const id = member.wordId, entry = byId.get(id), e = entry || {};
-        return { lang: selectedLanguage, id, entry, records: [], skipped: member.skipped, dictionaryState: entries.length ? 'ok' : 'empty', searchText: normalize([selectedLanguage, id, e.simplified, e.traditional, e.pinyin, e.word, e.furigana, e.alternatives, e.hanja, e.pronunciation, e.meaning]) };
+        return { lang: selectedLanguage, id, entry, character: member.character, matches: member.matches, records: [], skipped: member.skipped, dictionaryState: entries.length ? 'ok' : 'empty', searchText: normalize([selectedLanguage, id, member.character, e.simplified, e.traditional, e.pinyin, e.word, e.furigana, e.alternatives, e.hanja, e.pronunciation, e.meaning]) };
       }));
       search.disabled = false; drawCollections(); await applyFilter();
     } catch (error) {

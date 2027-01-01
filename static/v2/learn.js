@@ -238,9 +238,12 @@ export async function mountLearn(container, api) {
     const options = [
       ...(typeof api.getNotebook === 'function' ? [`<option value="saved">Saved words · ${esc(NAMES[lang])}</option>`] : []),
       ...(notebookSupported ? LEVELS[lang].map(l => `<option value="level:${l}">${esc(levelName(lang, l))} · level notebook</option>`) : []),
+      ...(lang === 'jp' && typeof api.getJoyoNotebook === 'function' && typeof api.setJoyoEntrySkipped === 'function' ? [1, 2, 3, 4, 5, 6, 7].map(l => `<option value="joyo:${l}">${l === 7 ? 'Secondary school (remaining Jōyō)' : `Grade ${l} Jōyō kanji`}</option>`) : []),
+      ...(lang === 'jp' && typeof api.getJlptKanjiNotebook === 'function' && typeof api.setJlptKanjiEntrySkipped === 'function' ? [5, 4, 3, 2, 1].map(l => `<option value="jlpt-kanji:${l}">JLPT N${l} kanji · unofficial</option>`) : []),
+      ...(lang === 'cn' && typeof api.getCharacterNotebook === 'function' && typeof api.setCharacterEntrySkipped === 'function' ? [1, 2, 3, 4, 5, 6].map(l => `<option value="character:${l}">HSK ${l} characters · Huamake</option>`) : []),
       ...(notebookSupported ? notebooks.map((n, i) => `<option value="custom:${i}">${esc(n.name)} · custom notebook</option>`) : [])
     ].join('');
-    return `<section aria-label="Notebook session"><h3>Study a notebook</h3><p>Choose a notebook for a flashcard session in the current language. Level notebooks include all available words at that level. Skipped words stay excluded from that notebook and language. Re-include custom and level words in Notebook; manage Saved words skips here.</p><form data-form="notebook-session"><label>Notebook <select name="notebook">${options}</select></label> <button>Start flashcards</button></form>${profile?.savedWordSkips?.length ? `<p>${profile.savedWordSkips.length} Saved words skipped for ${esc(NAMES[lang])}. Skips persist even if a word is unsaved and saved again. <button type="button" data-action="restore-saved-skips">Re-include all skipped Saved words</button></p>` : ''}</section>`;
+    return `<section aria-label="Notebook session"><h3>Study a notebook</h3><p>Choose a notebook for a flashcard session in the current language. Level notebooks include all available words at that level. HSK, Jōyō and unofficial JLPT kanji character notebooks use separate source lists; one available exact primary standalone dictionary entry per character is used and other readings or senses may be missing. Skipped words stay excluded from that notebook and language. Re-include custom, character and level words in Notebook; manage Saved words skips here.</p><form data-form="notebook-session"><label>Notebook <select name="notebook">${options}</select></label> <button>Start flashcards</button></form>${profile?.savedWordSkips?.length ? `<p>${profile.savedWordSkips.length} Saved words skipped for ${esc(NAMES[lang])}. Skips persist even if a word is unsaved and saved again. <button type="button" data-action="restore-saved-skips">Re-include all skipped Saved words</button></p>` : ''}</section>`;
   }
   async function startNotebook(value) {
     const [type, raw] = String(value).split(':');
@@ -259,6 +262,15 @@ export async function mountLearn(container, api) {
       source = { kind: 'level', level: Number(raw) };
       const book = await api.getLevelNotebook(lang, source.level, { corrections: api.levelCorrections || {} });
       members = book.sets.flatMap(set => set.entries);
+    } else if (type === 'character' && lang === 'cn' && /^[1-6]$/.test(raw) && typeof api.getCharacterNotebook === 'function' && typeof api.setCharacterEntrySkipped === 'function') {
+      source = { kind: 'character', level: Number(raw) };
+      members = (await api.getCharacterNotebook(source.level)).entries;
+    } else if (type === 'joyo' && /^[1-7]$/.test(raw) && lang === 'jp' && typeof api.getJoyoNotebook === 'function' && typeof api.setJoyoEntrySkipped === 'function') {
+      source = { kind: 'joyo', level: Number(raw) };
+      members = (await api.getJoyoNotebook(source.level)).entries;
+    } else if (type === 'jlpt-kanji' && /^[1-5]$/.test(raw) && lang === 'jp' && typeof api.getJlptKanjiNotebook === 'function' && typeof api.setJlptKanjiEntrySkipped === 'function') {
+      source = { kind: 'jlpt-kanji', level: Number(raw) };
+      members = (await api.getJlptKanjiNotebook(source.level)).entries;
     } else if (type === 'custom' && notebookSupported && /^(0|[1-9]\d*)$/.test(raw) && notebooks[Number(raw)]) {
       // Refresh membership at session start rather than using an old selection.
       const selected = notebooks[Number(raw)];
@@ -268,7 +280,7 @@ export async function mountLearn(container, api) {
       source = { kind: 'custom', id: book.id };
       members = book.entries.filter(member => member.language === lang);
     } else throw new Error('Choose an available notebook.');
-    const queue = members.filter(m => !m.skipped && byTypedId.has(JSON.stringify(m.wordId))).map(m => ({ id: String(m.wordId), wordId: m.wordId, kind: 'word', prompt: 'flashcard', phase: 'card' }));
+    const queue = members.filter(m => !m.skipped && byTypedId.has(JSON.stringify(m.wordId))).map(m => ({ id: String(m.wordId), wordId: m.wordId, character: m.character, kind: 'word', prompt: 'flashcard', phase: 'card' }));
     if (!profile) profile = profiles[lang] = profileDefaults({ level: LEVELS[lang][0], diagnostics: true });
     session = { mode: 'notebook', source, queue, index: 0, completed: 0, answered: 0 };
     if (!queue.length) notice = 'No available, unskipped dictionary entries in this notebook.';
@@ -286,6 +298,9 @@ export async function mountLearn(container, api) {
     ++pendingWrites; updateUnloadGuard();
     try {
       if (session.source.kind === 'custom') await api.setNotebookEntrySkipped(session.source.id, lang, task.wordId, true);
+      else if (session.source.kind === 'joyo') await api.setJoyoEntrySkipped(task.character, true);
+      else if (session.source.kind === 'jlpt-kanji') await api.setJlptKanjiEntrySkipped(session.source.level, task.character, true);
+      else if (session.source.kind === 'character') await api.setCharacterEntrySkipped(session.source.level, task.character, true);
       else await api.setLevelEntrySkipped(lang, session.source.level, task.wordId, true);
     // Notebook mutations and learning share one CAS generation. Adopt the
     // latest complete snapshot after the atomic skip, never overwrite it with

@@ -473,6 +473,9 @@ export function createStorage(options = {}) {
         new Set(data.levelSkips.map(s => JSON.stringify([s.language, s.level]))).size !== data.levelSkips.length) {
       throw fail('INVALID_NOTEBOOK_DATA', 'Notebook collections have an unsupported or malformed format; no changes were made.');
     }
+    if (data.characterSkips !== undefined && (!Array.isArray(data.characterSkips) || data.characterSkips.some(s => !s || !Number.isInteger(s.level) || s.level < 1 || s.level > 6 || !Array.isArray(s.characters) || s.characters.some(c => typeof c !== 'string' || Array.from(c).length !== 1 || !/\p{Script=Han}/u.test(c)) || new Set(s.characters).size !== s.characters.length) || new Set(data.characterSkips.map(s => s.level)).size !== data.characterSkips.length)) throw fail('INVALID_NOTEBOOK_DATA', 'Character notebook skips are malformed; no changes were made.');
+    if (data.joyoSkips !== undefined && (!Array.isArray(data.joyoSkips) || data.joyoSkips.some(c => typeof c !== 'string' || !/^\p{Script=Han}$/u.test(c)) || new Set(data.joyoSkips).size !== data.joyoSkips.length)) throw fail('INVALID_NOTEBOOK_DATA', 'Jōyō notebook skips are malformed; no changes were made.');
+    if (data.jlptKanjiSkips !== undefined && (!Array.isArray(data.jlptKanjiSkips) || data.jlptKanjiSkips.some(c => typeof c !== 'string' || !/^\p{Script=Han}$/u.test(c)) || new Set(data.jlptKanjiSkips).size !== data.jlptKanjiSkips.length)) throw fail('INVALID_NOTEBOOK_DATA', 'JLPT kanji skips are malformed; no changes were made.');
     // Upgrade v1 collections in memory and commit with the next actual change,
     // in the same transaction as that change. A read or a failed write leaves
     // the original state intact; old backups can be restored and upgraded too.
@@ -578,6 +581,106 @@ export function createStorage(options = {}) {
         group.entries.splice(index, 1);
         if (!group.entries.length) data.levelSkips.splice(data.levelSkips.indexOf(group), 1);
       }
+      return { changed: true, value: true };
+    });
+  }
+  // This separate source is injected by the app; character identity, rather
+  // than a dictionary ID, keeps exclusions stable when dictionaries change.
+  function characterList(level) {
+    if (!Number.isInteger(level) || level < 1 || level > 6) throw fail('INVALID_LEVEL', 'Unsupported character level.');
+    const list = options.hskCharacters?.[level - 1];
+    if (typeof list !== 'string') throw fail('CHARACTER_LIST_UNAVAILABLE', 'HSK character list is unavailable.');
+    return Array.from(list);
+  }
+  async function getCharacterNotebook(level) {
+    const characters = characterList(level);
+    const [entries, root] = await Promise.all([getEntries('cn'), loadLearning()]);
+    const skips = new Set(notebookData(root).characterSkips?.find(s => s.level === level)?.characters || []);
+    const byForm = new Map(), wanted = new Set(characters), idCounts = new Map();
+    for (const e of entries) if (e && e.id !== undefined) { const k = JSON.stringify(e.id); idCounts.set(k, (idCounts.get(k) || 0) + 1); }
+    for (const e of entries) {
+      if (!e || !String(e.meaning || '').trim() || idCounts.get(JSON.stringify(e.id)) !== 1 || typeof e.simplified !== 'string' || !wanted.has(e.simplified) ||
+          !((typeof e.id === 'string' && e.id.length > 0 && e.id.length <= 1024) || (typeof e.id === 'number' && Number.isFinite(e.id)))) continue;
+      const matches = byForm.get(e.simplified) || []; matches.push(e); byForm.set(e.simplified, matches);
+    }
+    const members = characters.map(character => {
+      const matches = byForm.get(character) || [];
+      // Stable tie-breaker; the selected standalone entry is not a full account of polyphony.
+      matches.sort((a, b) => JSON.stringify(a.id) < JSON.stringify(b.id) ? -1 : JSON.stringify(a.id) > JSON.stringify(b.id) ? 1 : 0);
+      return { character, wordId: matches[0]?.id, matches: matches.length, skipped: skips.has(character) };
+    });
+    return { total: characters.length, available: members.filter(m => m.wordId !== undefined).length, entries: members };
+  }
+  async function setCharacterEntrySkipped(level, character, skipped) {
+    if (!characterList(level).includes(character)) throw fail('INVALID_CHARACTER', 'Character is not in this notebook.');
+    if (typeof skipped !== 'boolean') throw fail('INVALID_SKIP', 'Skipped must be true or false.');
+    return changeNotebooks(data => {
+      const groups = data.characterSkips ||= [];
+      let group = groups.find(s => s.level === level);
+      const index = group ? group.characters.indexOf(character) : -1;
+      if (skipped === (index >= 0)) return { changed: false, value: false };
+      if (skipped) { if (!group) { group = { level, characters: [] }; groups.push(group); } group.characters.push(character); }
+      else { group.characters.splice(index, 1); if (!group.characters.length) groups.splice(groups.indexOf(group), 1); }
+      return { changed: true, value: true };
+    });
+  }
+  function joyoList() {
+    if (typeof options.joyoKanji !== 'string') throw fail('CHARACTER_LIST_UNAVAILABLE', 'Jōyō kanji list is unavailable.');
+    return Array.from(options.joyoKanji);
+  }
+  function joyoGradeList(grade) {
+    const all = joyoList();
+    if (grade === undefined) return all; // Compatibility with existing clients and snapshots.
+    if (!Number.isInteger(grade) || grade < 1 || grade > 7) throw fail('INVALID_LEVEL', 'Invalid Jōyō grade.');
+    if (!Array.isArray(options.joyoGrades) || options.joyoGrades.length !== 6) throw fail('CHARACTER_LIST_UNAVAILABLE', 'Jōyō grade list is unavailable.');
+    const elementary = new Set(options.joyoGrades.flatMap(s => Array.from(s)));
+    const gradeSet = grade === 7 ? null : new Set(Array.from(options.joyoGrades[grade - 1]));
+    return all.filter(c => gradeSet ? gradeSet.has(c) : !elementary.has(c));
+  }
+  function jlptKanjiList(level) {
+    if (!Number.isInteger(level) || level < 1 || level > 5) throw fail('INVALID_LEVEL', 'Invalid JLPT level.');
+    const list = options.jlptKanji?.[level - 1];
+    if (typeof list !== 'string') throw fail('CHARACTER_LIST_UNAVAILABLE', 'JLPT kanji list is unavailable.');
+    return Array.from(list);
+  }
+  async function getJoyoNotebook(grade) { return getJapaneseCharacterNotebook(joyoGradeList(grade), 'joyoSkips'); }
+  async function getJlptKanjiNotebook(level) { return getJapaneseCharacterNotebook(jlptKanjiList(level), 'jlptKanjiSkips'); }
+  async function getJapaneseCharacterNotebook(characters, skipKey) {
+    const [entries, root] = await Promise.all([getEntries('jp'), loadLearning()]);
+    const skips = new Set(notebookData(root)[skipKey] || []);
+    const wanted = new Set(characters), byForm = new Map(), idCounts = new Map();
+    for (const e of entries) if (e && e.id !== undefined) { const k = JSON.stringify(e.id); idCounts.set(k, (idCounts.get(k) || 0) + 1); }
+    for (const e of entries) {
+      // Only exact primary standalone spellings: alternatives and readings can
+      // have different restrictions, so don't infer a match from those fields.
+      if (!e || !String(e.meaning || '').trim() || idCounts.get(JSON.stringify(e.id)) !== 1 || typeof e.word !== 'string' || !wanted.has(e.word) ||
+          !((typeof e.id === 'string' && e.id.length > 0 && e.id.length <= 1024) || (typeof e.id === 'number' && Number.isFinite(e.id)))) continue;
+      const matches = byForm.get(e.word) || []; matches.push(e); byForm.set(e.word, matches);
+    }
+    const members = characters.map(character => {
+      const matches = byForm.get(character) || [];
+      matches.sort((a, b) => JSON.stringify(a.id) < JSON.stringify(b.id) ? -1 : JSON.stringify(a.id) > JSON.stringify(b.id) ? 1 : 0);
+      return { character, wordId: matches[0]?.id, matches: matches.length, skipped: skips.has(character) };
+    });
+    return { total: characters.length, available: members.filter(m => m.wordId !== undefined).length, entries: members };
+  }
+  async function setJoyoEntrySkipped(character, skipped) {
+    if (!joyoList().includes(character)) throw fail('INVALID_CHARACTER', 'Character is not in this notebook.');
+    if (typeof skipped !== 'boolean') throw fail('INVALID_SKIP', 'Skipped must be true or false.');
+    return changeNotebooks(data => {
+      const skips = data.joyoSkips ||= [], index = skips.indexOf(character);
+      if (skipped === (index >= 0)) return { changed: false, value: false };
+      if (skipped) skips.push(character); else skips.splice(index, 1);
+      return { changed: true, value: true };
+    });
+  }
+  async function setJlptKanjiEntrySkipped(level, character, skipped) {
+    if (!jlptKanjiList(level).includes(character)) throw fail('INVALID_CHARACTER', 'Character is not in this notebook.');
+    if (typeof skipped !== 'boolean') throw fail('INVALID_SKIP', 'Skipped must be true or false.');
+    return changeNotebooks(data => {
+      const skips = data.jlptKanjiSkips ||= [], index = skips.indexOf(character);
+      if (skipped === (index >= 0)) return { changed: false, value: false };
+      if (skipped) skips.push(character); else skips.splice(index, 1);
       return { changed: true, value: true };
     });
   }
@@ -963,7 +1066,7 @@ export function createStorage(options = {}) {
     learningPromise?.then(db => db.close()).catch(() => {});
     dictPromise = null; learningPromise = null;
   }
-  return { getEntries, getNotebook, save, unsave, isSaved, getCustomNotebooks, createNotebook, renameNotebook, deleteNotebook, addNotebookEntry, removeNotebookEntry, setNotebookEntrySkipped, setLevelEntrySkipped, getLevelNotebook, dictionaryStatus, installDictionaries, updateJapaneseDictionary,
+  return { getEntries, getNotebook, save, unsave, isSaved, getCustomNotebooks, createNotebook, renameNotebook, deleteNotebook, addNotebookEntry, removeNotebookEntry, setNotebookEntrySkipped, setLevelEntrySkipped, getLevelNotebook, ...(options.hskCharacters ? { getCharacterNotebook, setCharacterEntrySkipped } : {}), ...(options.joyoKanji ? { getJoyoNotebook, setJoyoEntrySkipped } : {}), ...(options.jlptKanji ? { getJlptKanjiNotebook, setJlptKanjiEntrySkipped } : {}), dictionaryStatus, installDictionaries, updateJapaneseDictionary,
     loadLearning, loadLearningWithVersion, saveLearning, learningStatus, signIn, signOut, inspectLearning, backupLearning,
     listLearningBackups, previewLearningRestore, restoreLearning, abandonPendingLearningBackup, syncLearning, close };
 }

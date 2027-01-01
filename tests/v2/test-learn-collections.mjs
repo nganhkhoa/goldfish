@@ -145,3 +145,44 @@ test('level notebook flashcards include all storage presentation batches', async
     assert.match(c.innerHTML, /字21/); assert.match(c.innerHTML, /21 \/ 21/);
   } finally { cleanup(); }
 });
+
+test('Chinese character notebook flashcards use character-scoped skips and existing schedules', async () => {
+  const store = createStorage({hskCharacters: ['猫狗鱼', '', '', '', '', '']});
+  await store.getEntries('cn');
+  const db = await new Promise((resolve,reject)=>{const r=indexedDB.open('Dictionary');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+  await new Promise((resolve,reject)=>{const tx=db.transaction('cn','readwrite'); for(const e of entries) tx.objectStore('cn').put(e); tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);}); db.close();
+  const c = new Container(), {click,select} = events(c), cleanup = await mountLearn(c,apiFor(store));
+  try {
+    assert.match(c.innerHTML, /HSK 1 characters · Huamake/);
+    const levelSkipBefore = (await store.getLevelNotebook('cn',1)).sets.flatMap(s=>s.entries).find(e=>e.wordId===1).skipped;
+    await select('character:1'); assert.match(c.innerHTML, /猫/); assert.match(c.innerHTML, /1 \/ 2/);
+    await click('skip-card'); assert.match(c.innerHTML, /狗/);
+    assert.equal((await store.getCharacterNotebook(1)).entries[0].skipped,true);
+    assert.equal((await store.getLevelNotebook('cn',1)).sets.flatMap(s=>s.entries).find(e=>e.wordId===1).skipped,levelSkipBefore);
+    const key = JSON.stringify(['word',2,'flashcard']);
+    const previous = (await store.loadLearning()).v2Learning?.profiles.cn?.schedules[key]?.stage || 0;
+    await click('reveal-card'); await click('rate-good'); assert.match(c.innerHTML,/Session complete/);
+    assert.equal((await store.loadLearning()).v2Learning.profiles.cn.schedules[key].stage,Math.min(previous + 1, 5));
+    await click('home'); await select('character:1'); assert.match(c.innerHTML,/狗/); assert.doesNotMatch(c.innerHTML,/猫/);
+  } finally { cleanup(); store.close(); }
+});
+
+test('Jōyō notebook sessions use Japanese entries and character-specific skips', async () => {
+  const store = createStorage({joyoKanji: '猫犬𠮟', joyoGrades: ['猫犬', '', '', '', '', ''], jlptKanji: ['', '', '', '', '猫犬']});
+  await store.getEntries('jp');
+  const db = await new Promise((resolve,reject)=>{const r=indexedDB.open('Dictionary');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+  const jp = [{id:91,word:'猫',furigana:'ねこ',meaning:'cat'},{id:92,word:'犬',furigana:'いぬ',meaning:'dog'}];
+  await new Promise((resolve,reject)=>{const tx=db.transaction('jp','readwrite'); for(const e of jp) tx.objectStore('jp').put(e); tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);}); db.close();
+  const c = new Container(), {click,select} = events(c);
+  const cleanup = await mountLearn(c,{...apiFor(store),language:()=> 'jp',getEntries:async()=>jp});
+  try {
+    assert.match(c.innerHTML, /Grade 1 Jōyō kanji/);
+    await select('joyo:1'); assert.match(c.innerHTML, /猫/); assert.match(c.innerHTML, /1 \/ 2/);
+    await click('skip-card'); assert.match(c.innerHTML, /犬/);
+    assert.equal((await store.getJoyoNotebook()).entries[0].skipped,true);
+    await click('reveal-card'); await click('rate-good'); assert.match(c.innerHTML,/Session complete/);
+    await click('home'); await select('joyo:1'); assert.match(c.innerHTML,/犬/); assert.doesNotMatch(c.innerHTML,/猫/);
+    await click('home'); assert.match(c.innerHTML, /JLPT N5 kanji · unofficial/); await select('jlpt-kanji:5'); assert.match(c.innerHTML,/猫/); await click('skip-card'); assert.match(c.innerHTML,/犬/); assert.equal((await store.getJlptKanjiNotebook(5)).entries[0].skipped,true);
+    await store.setJoyoEntrySkipped('猫',false); assert.equal((await store.getJlptKanjiNotebook(5)).entries[0].skipped,true);
+  } finally { cleanup(); store.close(); }
+});

@@ -85,3 +85,16 @@ test('failed notebook write reports partial restore without clearing notebook', 
   assert.equal((await a.learningStatus()).dirty, true);
   a.close();
 });
+
+test('Jōyō character skips survive learning snapshot backup and restore', async () => {
+  const a = createStorage({ joyoKanji: '猫𠮟' }); await a.signIn();
+  try {
+    await a.setJoyoEntrySkipped('𠮟', true);
+    const backup = await a.backupLearning();
+    assert.deepEqual(files.find(f => f.id === backup.fileId).body.state.v2Notebooks.joyoSkips, ['𠮟']);
+    await a.setJoyoEntrySkipped('𠮟', false);
+    const preview = await a.previewLearningRestore(backup.fileId);
+    await a.restoreLearning(preview.previewId, { confirm: true });
+    assert.equal((await a.getJoyoNotebook()).entries[1].skipped, true);
+  } finally { a.close(); }
+});
