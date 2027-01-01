@@ -23,8 +23,8 @@ async function app(initial) {
   const document = {body:new Element(), querySelector: s => ({'#setup':setup,'#content':content,'#notice':notice})[s], querySelectorAll: () => [], createElement: () => new Element(), addEventListener() {}};
   const location = {href:'https://example.test/v2/',hash:''};
   const history = {pushState(_a,_b,url) { location.hash = url; location.href = 'https://example.test/v2/' + url; }, replaceState() {}};
-  const run = new Function('createStorage','document','location','history','localStorage','window','mountSearch', 'mountLearn', 'mountReader', 'mountNotebook', 'mountEntry', 'presentJapaneseEntry', 'japaneseLevelReadingOverrides', 'japaneseEntryReadingOverrides', 'chineseLevelEntryOverrides', 'chineseLevelWordOverrides', 'koreanLevelWordOverrides', 'hskCharacters', 'joyoKanji', 'joyoGrades', 'jlptKanji', `return (async () => { ${source}\nreturn {readRoute, navigate, render, checkDictionaries}; })()`);
-  const api = await run(() => store, document, location, history, {getItem:()=>null,setItem(){}}, {addEventListener(){}}, async()=>{}, async()=>{}, async()=>{}, async()=>{}, async()=>{}, x=>x, {},{},{},{},{}, [], '', [], []);
+  const run = new Function('createStorage','document','location','history','localStorage','window','mountSearch', 'mountLearn', 'mountReader', 'mountNotebook', 'mountEntry', 'presentJapaneseEntry', 'japaneseLevelReadingOverrides', 'japaneseEntryReadingOverrides', 'chineseLevelEntryOverrides', 'chineseLevelWordOverrides', 'koreanLevelWordOverrides', 'hskCharacters', 'hskReadings', 'joyoKanji', 'joyoGrades', 'jlptKanji', 'kanjiOnyomi', `return (async () => { ${source}\nreturn {readRoute, navigate, render, checkDictionaries}; })()`);
+  const api = await run(() => store, document, location, history, {getItem:()=>null,setItem(){}}, {addEventListener(){}}, async()=>{}, async()=>{}, async()=>{}, async()=>{}, async()=>{}, x=>x, {},{},{},{},{}, [], {}, '', [], [], {});
   return {api, setup, content, location, get installs(){return installs}, get updates(){return updates}};
 }
 

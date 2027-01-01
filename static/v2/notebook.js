@@ -153,7 +153,7 @@ export function mountNotebook(container, api) {
       const wordNode = node('span', title, 'notebook-word');
       if (word || item.character) wordNode.lang = lang === 'cn' ? (text(entry?.simplified) || item.character ? 'zh-Hans' : 'zh-Hant') : lang === 'jp' ? 'ja' : 'ko';
       front.append(wordNode);
-      const reading = entry && text(lang === 'cn' ? entry.pinyin : lang === 'jp' ? entry.furigana : entry.pronunciation);
+      const reading = item.kanjiSet ? (text(item.onyomi) || 'Onyomi unavailable') : item.hskCharacter ? (text(item.readings) || 'Pinyin unavailable') : entry && text(lang === 'cn' ? entry.pinyin : lang === 'jp' ? entry.furigana : entry.pronunciation);
       if (reading) front.append(lang === 'cn' ? pinyinNode(reading) : node('span', reading, 'notebook-reading'));
       const meaning = text(entry?.meaning) || 'Meaning unavailable.';
       back.append(node('span', meaning, 'notebook-meaning'));
@@ -184,10 +184,10 @@ export function mountNotebook(container, api) {
       if (!LANGUAGES[lang]) article.append(node('p', 'Other / unknown language', 'notebook-warning'));
       if (entry) {
         if (ambiguous) article.append(node('p', 'Entry link unavailable: the dictionary has ambiguous IDs.', 'notebook-warning'));
-      } else {
+      } else if (!item.kanjiSet) {
         article.append(node('p', item.character ? (dictionaryState === 'empty' ? `${LANGUAGES[lang]} dictionary is not installed; this character remains in the list.` : 'No usable, unambiguous standalone dictionary entry for this character.') : dictionaryState === 'error' ? 'Dictionary could not be loaded. Reload to try again; this saved record is unchanged.' : dictionaryState === 'empty' ? 'Dictionary is not installed. This saved record is unchanged.' : !LANGUAGES[lang] ? 'This language is not supported by this view. The saved record is unchanged.' : 'Dictionary entry not found. It may belong to a different dictionary version; the saved record is unchanged.', 'notebook-warning'));
       }
-      if (item.matches > 1) article.append(node('p', `One of ${item.matches} standalone dictionary entries shown; other readings and senses are omitted.`, 'notebook-warning'));
+      if (!item.kanjiSet && item.matches > 1) article.append(node('p', item.hskCharacter ? `Meaning from one of ${item.matches} standalone dictionary entries; other senses are omitted.` : `One of ${item.matches} standalone dictionary entries shown; other readings and senses are omitted.`, 'notebook-warning'));
       const disclosure = node('details', null, 'notebook-details');
       disclosure.open = confirmation === item;
       disclosure.append(node('summary', collection.kind === 'saved' ? 'Details & removal' : 'Details & collection actions'));
@@ -199,7 +199,7 @@ export function mountNotebook(container, api) {
       if (!entry) detail(disclosure, 'Entry ID', id);
       if (entry) {
         if (lang === 'cn' && text(entry.traditional) !== word) detail(disclosure, 'Traditional', entry.traditional, 'zh-Hant');
-        if (lang === 'jp') detail(disclosure, 'Alternative forms and readings', entry.alternatives, 'ja');
+        if (lang === 'jp' && !item.kanjiSet) detail(disclosure, 'Alternative forms and readings', entry.alternatives, 'ja');
         if (lang === 'ko') detail(disclosure, 'Hanja', entry.hanja, 'ko');
       }
       for (const record of records) {
@@ -517,8 +517,10 @@ export function mountNotebook(container, api) {
       manageActions.append(renameLabel, rename, remove); manage.append(manageActions); collections.append(manage);
     } else if (collection.kind === 'character') {
       const joyo = selectedSet === 'joyoKanji';
-      collections.append(node('p', selectedSet === 'jlptKanji' ? 'Unofficial approximate JLPT kanji levels from kanji-data (Jonathan Waller’s JLPT Resources); not an official exam syllabus. Exact primary standalone dictionary entries only; other readings and senses may be missing. Skips are independent of Jōyō and other collections.' : joyo ? 'Source: the 2010 Japanese Cabinet Notice, grouped using the 2017 school curriculum. The secondary group contains remaining Jōyō, not a specific grade. Within each group, Cabinet Notice order is preserved. Only exact primary standalone Japanese dictionary entries are matched; alternatives and variant forms are not inferred. One entry per character is selected, so readings and senses may be incomplete. Unavailable characters cannot be studied. Skips are independent of other collections and schedules.' : 'Source: Huamake, characters first used in the New HSK levels 1–6; distinct from this app’s HSK 3.0 word tags. One standalone dictionary entry per character is selected; readings and senses may be incomplete. Unavailable characters cannot be studied until a matching dictionary entry is installed. Skips are independent of other collections and schedules.', 'notebook-help'));
+      collections.append(node('p', selectedSet === 'jlptKanji' ? 'Unofficial approximate JLPT kanji levels from kanji-data (Jonathan Waller’s JLPT Resources); not an official exam syllabus. Onyomi: up to three source readings; meanings come from matching dictionary entries. Skips are independent of Jōyō and other collections.' : joyo ? 'Source: the 2010 Japanese Cabinet Notice, grouped using the 2017 school curriculum. The secondary group contains remaining Jōyō, not a specific grade. Within each group, Cabinet Notice order is preserved. Onyomi: up to three source readings; meanings come from matching dictionary entries. Characters without a matching entry cannot be studied. Skips are independent of other collections and schedules.' : 'Source: Huamake, characters first used in the New HSK levels 1–6; distinct from this app’s HSK 3.0 word tags. Up to two pinyin readings are selected using HSK vocabulary and Make Me a Hanzi, checked against CC-CEDICT. If neither source supports a reading, up to two standalone CC-CEDICT readings are used alphabetically. This fallback is not frequency-ranked; the other selection is only a learner-relevance estimate. Readings can be omitted or context-dependent. One matching dictionary entry supplies the meaning; other senses may be omitted. Unavailable characters cannot be studied until a matching dictionary entry is installed. Skips are independent of other collections and schedules.', 'notebook-help'));
       const sourceLink = node('a', selectedSet === 'jlptKanji' ? 'View unofficial JLPT source' : joyo ? 'View official Jōyō source' : 'View Huamake source'); sourceLink.href = selectedSet === 'jlptKanji' ? 'https://github.com/davidluzgouveia/kanji-data' : joyo ? 'https://www.bunka.go.jp/kokugo_nihongo/sisaku/joho/joho/kijun/naikaku/kanji/' : 'https://huamake.com/1to6Lists.htm'; collections.append(sourceLink);
+      if (joyo || selectedSet === 'jlptKanji') { const readingLink = node('a', 'Onyomi: KANJIDIC2 / kanji-data'); readingLink.href = 'https://www.edrdg.org/wiki/index.php/KANJIDIC_Project'; collections.append(document.createTextNode(' · '), readingLink); }
+      if (!joyo && selectedSet !== 'jlptKanji') { const readingLink = node('a', 'Pinyin: CC-CEDICT'); readingLink.href = 'https://cc-cedict.org/wiki/'; collections.append(document.createTextNode(' · '), readingLink); }
       if (joyo) { const gradeLink = node('a', 'View school grade allocation'); gradeLink.href = 'https://jp-cos.github.io/821/0000100000000'; collections.append(document.createTextNode(' · '), gradeLink); }
       if (levelData) collections.append(node('p', `${levelData.total} characters · ${levelData.available} available dictionary entries.`, 'notebook-intro'));
     } else if (collection.kind === 'level') {
@@ -557,7 +559,7 @@ export function mountNotebook(container, api) {
       }
       groups = orderItems(members.map(member => {
         const id = member.wordId, entry = byId.get(id), e = entry || {};
-        return { lang: selectedLanguage, id, entry, character: member.character, matches: member.matches, records: [], skipped: member.skipped, dictionaryState: entries.length ? 'ok' : 'empty', searchText: normalize([selectedLanguage, id, member.character, e.simplified, e.traditional, e.pinyin, e.word, e.furigana, e.alternatives, e.hanja, e.pronunciation, e.meaning]) };
+        return { lang: selectedLanguage, id, entry, character: member.character, matches: member.matches, kanjiSet: collection.kind === 'character' && (selectedSet === 'joyoKanji' || selectedSet === 'jlptKanji'), onyomi: member.onyomi || [], hskCharacter: collection.kind === 'character' && selectedSet === 'hskCharacters', readings: Array.isArray(member.readings) ? member.readings.slice(0, 2) : [], records: [], skipped: member.skipped, dictionaryState: entries.length ? 'ok' : 'empty', searchText: normalize([selectedLanguage, id, member.character, e.simplified, e.traditional, collection.kind === 'character' && selectedSet === 'hskCharacters' ? null : e.pinyin, e.word, member.onyomi, member.readings, (selectedSet === 'joyoKanji' || selectedSet === 'jlptKanji') && collection.kind === 'character' ? null : e.furigana, e.alternatives, e.hanja, e.pronunciation, e.meaning]) };
       }));
       search.disabled = false; drawCollections(); await applyFilter();
     } catch (error) {

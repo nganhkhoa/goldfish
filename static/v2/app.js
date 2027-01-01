@@ -1,17 +1,19 @@
 import { presentJapaneseEntry } from './japanese-reading.js?v=20261228-4';
-import { createStorage } from './storage.js?v=20270101-kanji-groups';
+import { createStorage } from './storage.js?v=20270102-hsk-fallback-readings';
 import { mountSearch } from './search.js';
-import { mountLearn } from './learn.js?v=20270101-kanji-groups';
+import { mountLearn } from './learn.js?v=20270102-hsk-fallback-readings';
 import { japaneseLevelReadingOverrides, japaneseEntryReadingOverrides } from './jlpt-overrides.js?v=20261228-4';
 import { chineseLevelEntryOverrides, chineseLevelWordOverrides, koreanLevelWordOverrides } from './other-level-overrides.js?v=20261228-4';
 import { mountReader } from './reader.js';
 import { mountEntry } from './entry.js?v=20261228-4';
 import { hskCharacters } from './hsk-character-list.js';
+import { hskReadings } from './hsk-character-readings.js?v=20270102-hsk-fallback-readings';
 import { joyoKanji } from './joyo-kanji-list.js';
 import { joyoGrades, jlptKanji } from './japanese-kanji-groups.js';
-import { mountNotebook } from './notebook.js?v=20270101-notebook-history';
+import { kanjiOnyomi } from './japanese-kanji-onyomi.js';
+import { mountNotebook } from './notebook.js?v=20270102-hsk-fallback-readings';
 
-const store = createStorage({ hskCharacters, joyoKanji, joyoGrades, jlptKanji });
+const store = createStorage({ hskCharacters, hskReadings, joyoKanji, joyoGrades, jlptKanji, kanjiOnyomi });
 const content = document.querySelector('#content');
 const setup = document.querySelector('#setup');
 const notice = document.querySelector('#notice');

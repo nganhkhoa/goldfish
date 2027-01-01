@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 const load = async file => import('data:text/javascript;base64,' + Buffer.from(await readFile(file)).toString('base64'));
+const { hskReadings } = await load('static/v2/hsk-character-readings.js');
 const { hskCharacters } = await load('static/v2/hsk-character-list.js');
 const { createStorage } = await load('static/v2/storage.js');
 
@@ -43,5 +44,39 @@ test('character resolution and skips are stable, isolated, backed up and fail cl
     assert.deepEqual((await store.loadLearning()).v2Notebooks.characterSkips,[{level:1,characters:['果']}]);
     await store.saveLearning({v2Notebooks:{version:2,notebooks:[],levelSkips:[],characterSkips:[{level:1,characters:['起','起']}]}});
     await assert.rejects(store.getCharacterNotebook(1), {code:'INVALID_NOTEBOOK_DATA'});
+  } finally { store.close(); }
+});
+
+
+test('bundled pinyin uses supported learner-relevance selection, capped at two', () => {
+  assert.deepEqual(hskReadings['万'], ['wan4']); // CC-CEDICT puts mo4 first
+  assert.deepEqual(hskReadings['行'], ['xing2','hang2']);
+  assert.deepEqual(hskReadings['重'], ['zhong4','chong2']);
+  assert.deepEqual(hskReadings['地'], ['di4','de5']);
+  assert.ok(hskReadings['了'].includes('le5'));
+  assert.deepEqual(hskReadings['钥'], ['yue4']);
+  assert.deepEqual(hskReadings['嚼'], ['jiao2','jiao4']);
+  assert.deepEqual(hskReadings['啥'], ['sha2']);
+  assert.deepEqual(hskReadings['嗦'], ['suo1']);
+  for (const group of hskCharacters) for (const char of group) assert.ok(hskReadings[char]?.length);
+  for (const values of Object.values(hskReadings)) {
+    assert.ok(values.length > 0 && values.length <= 2);
+    assert.equal(new Set(values).size, values.length);
+  }
+});
+
+test('character readings are independent of selected dictionary meaning and returned as copies', async () => {
+  const store = createStorage({ hskCharacters: ['行缺', '', '', '', '', ''], hskReadings: { 行: ['xing2', 'hang2', 'xing2', 'heng2', '', null] } });
+  try {
+    await store.saveLearning({});
+    await store.getEntries('cn');
+    const db = await new Promise((resolve,reject)=>{const r=indexedDB.open('Dictionary');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+    await new Promise((resolve,reject)=>{const tx=db.transaction('cn','readwrite'); tx.objectStore('cn').put({id:'a',simplified:'行',pinyin:'xing2',meaning:'walk'}); tx.objectStore('cn').put({id:'b',simplified:'行',pinyin:'hang2',meaning:'row'}); tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);}); db.close();
+    const book = await store.getCharacterNotebook(1);
+    assert.deepEqual(book.entries[0].readings, ['xing2','hang2']);
+    assert.equal(book.entries[0].wordId, 'a');
+    assert.deepEqual(book.entries[1].readings, []);
+    book.entries[0].readings.push('tampered');
+    assert.deepEqual((await store.getCharacterNotebook(1)).entries[0].readings, ['xing2','hang2']);
   } finally { store.close(); }
 });

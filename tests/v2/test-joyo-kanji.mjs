@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 const load = async file => import('data:text/javascript;base64,' + Buffer.from(await readFile(file)).toString('base64'));
 const { joyoKanji } = await load('static/v2/joyo-kanji-list.js');
 const { createStorage } = await load('static/v2/storage.js');
+const { kanjiOnyomi } = await load('static/v2/japanese-kanji-onyomi.js');
 
 test('official source order, count, supplementary character and exact forms', () => {
   const chars = Array.from(joyoKanji);
@@ -87,5 +88,25 @@ test('grade grouping preserves old skips and JLPT skips are separate, validated 
     await assert.rejects(store.setJlptKanjiEntrySkipped(4,'猫',true),{code:'INVALID_CHARACTER'});
     await store.saveLearning({v2Notebooks:{version:2,notebooks:[],levelSkips:[],jlptKanjiSkips:['猫','猫']}});
     await assert.rejects(store.getJlptKanjiNotebook(5),{code:'INVALID_NOTEBOOK_DATA'});
+  } finally { store.close(); }
+});
+
+
+test('pinned kanji onyomi data includes distinct ordered readings and explicit missing readings', () => {
+  assert.deepEqual(kanjiOnyomi['日'], ['にち', 'じつ']);
+  assert.deepEqual(kanjiOnyomi['行'], ['こう', 'ぎょう', 'あん']);
+  assert.deepEqual(kanjiOnyomi['猫'], ['びょう']);
+  assert.equal(kanjiOnyomi['𠮟'], undefined);
+  assert.ok(Object.values(kanjiOnyomi).every(a => a.length >= 1 && a.length <= 3 && new Set(a).size === a.length));
+});
+
+test('Japanese character readings are character-keyed and independent of dictionary match and caller mutation', async () => {
+  const store = createStorage({joyoKanji: '猫𠮟', jlptKanji: ['', '', '', '', '猫'], kanjiOnyomi});
+  try {
+    await store.saveLearning({v2Notebooks:{version:2,notebooks:[],levelSkips:[],joyoSkips:[],jlptKanjiSkips:[]}});
+    const joyo = await store.getJoyoNotebook();
+    assert.deepEqual(joyo.entries.map(e => e.onyomi), [['びょう'], []]);
+    joyo.entries[0].onyomi.push('altered');
+    assert.deepEqual((await store.getJlptKanjiNotebook(5)).entries[0].onyomi, ['びょう']);
   } finally { store.close(); }
 });

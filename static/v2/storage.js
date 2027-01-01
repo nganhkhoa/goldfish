@@ -607,7 +607,7 @@ export function createStorage(options = {}) {
       const matches = byForm.get(character) || [];
       // Stable tie-breaker; the selected standalone entry is not a full account of polyphony.
       matches.sort((a, b) => JSON.stringify(a.id) < JSON.stringify(b.id) ? -1 : JSON.stringify(a.id) > JSON.stringify(b.id) ? 1 : 0);
-      return { character, wordId: matches[0]?.id, matches: matches.length, skipped: skips.has(character) };
+      return { character, wordId: matches[0]?.id, matches: matches.length, readings: Array.isArray(options.hskReadings?.[character]) ? [...new Set(options.hskReadings[character].filter(r => typeof r === 'string' && r.trim()).map(r => r.trim().toLowerCase()))].slice(0, 2) : [], skipped: skips.has(character) };
     });
     return { total: characters.length, available: members.filter(m => m.wordId !== undefined).length, entries: members };
   }
@@ -660,7 +660,7 @@ export function createStorage(options = {}) {
     const members = characters.map(character => {
       const matches = byForm.get(character) || [];
       matches.sort((a, b) => JSON.stringify(a.id) < JSON.stringify(b.id) ? -1 : JSON.stringify(a.id) > JSON.stringify(b.id) ? 1 : 0);
-      return { character, wordId: matches[0]?.id, matches: matches.length, skipped: skips.has(character) };
+      return { character, wordId: matches[0]?.id, matches: matches.length, onyomi: Array.isArray(options.kanjiOnyomi?.[character]) ? options.kanjiOnyomi[character].filter(r => typeof r === 'string' && r.trim()).slice(0, 3) : [], skipped: skips.has(character) };
     });
     return { total: characters.length, available: members.filter(m => m.wordId !== undefined).length, entries: members };
   }

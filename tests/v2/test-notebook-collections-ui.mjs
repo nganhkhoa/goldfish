@@ -244,9 +244,9 @@ test('saved view order distinguishes numeric and string IDs', async () => {
 test('character notebooks show source characters, missing entries and independent skips', async () => {
   sessionValues.clear(); delete api.notebookViewState; let skipped = false;
   const localApi = { ...api,
-    getEntries: async () => [{ id: 8, simplified: '起', meaning: 'rise' }],
-    getCharacterNotebook: async () => ({ total: 2, available: 1, entries: [
-      { character: '起', wordId: 8, matches: 2, skipped }, { character: '果', matches: 0, skipped: false }
+    getEntries: async () => [{ id: 8, simplified: '起', pinyin: 'wrong1', meaning: 'rise' }],
+    getCharacterNotebook: async () => ({ total: 3, available: 1, entries: [
+      { character: '起', wordId: 8, matches: 2, readings: ['qi3','qi4','qi1'], skipped }, { character: '果', matches: 0, readings: ['guo3'], skipped: false }, { character: '缺', matches: 0, readings: [], skipped: false }
     ] }),
     setCharacterEntrySkipped: async (level, character, value) => { assert.equal(level, 1); assert.equal(character, '起'); skipped = value; }
   };
@@ -254,9 +254,11 @@ test('character notebooks show source characters, missing entries and independen
   await openCard(root, 'HSK characters');
   assert.deepEqual(cards(root), [1,2,3,4,5,6].map(n => `HSK ${n} characters`));
   await openCard(root, 'HSK 1 characters');
-  assert.deepEqual(words(root), ['起', '果']);
-  assert.match(root.textContent, /2 characters · 1 available/); assert.match(root.textContent, /One of 2/);
+  assert.deepEqual(words(root), ['起', '果', '缺']);
+  assert.match(root.textContent, /guǒ/);
+  assert.match(root.textContent, /3 characters · 1 available/); assert.match(root.textContent, /one of 2/); assert.match(root.textContent, /qǐ、qì/); assert.doesNotMatch(root.textContent, /qī/); assert.match(root.textContent, /Pinyin unavailable/); assert.doesNotMatch(root.textContent, /wrong/); assert.match(root.textContent, /No usable, unambiguous standalone dictionary entry/);
   assert.equal(root.querySelectorAll('a').find(a => a.textContent === 'View Huamake source').href, 'https://huamake.com/1to6Lists.htm');
+  assert.equal(root.querySelectorAll('a').find(a => a.textContent === 'Pinyin: CC-CEDICT').href, 'https://cc-cedict.org/wiki/');
   findText(root, 'button', 'Skip in this collection').click(); await settle(); assert.equal(skipped, true);
   assert.match(root.textContent, /Skipped in this collection/); cleanup();
 });
@@ -264,9 +266,9 @@ test('character notebooks show source characters, missing entries and independen
 test('Jōyō notebook uses Japanese dictionary, source link and separate skips', async () => {
   sessionValues.clear(); delete api.notebookViewState; let skipped = false;
   const localApi = { ...api,
-    getEntries: async lang => lang === 'jp' ? [{ id: 8, word: '猫', meaning: 'cat' }] : [],
+    getEntries: async lang => lang === 'jp' ? [{ id: 8, word: '猫', furigana: 'ねこ', meaning: 'cat' }] : [],
     getJoyoNotebook: async () => ({ total: 2, available: 1, entries: [
-      { character: '猫', wordId: 8, matches: 1, skipped }, { character: '𠮟', matches: 0, skipped: false }
+      { character: '猫', wordId: 8, matches: 2, onyomi: ['びょう'], skipped }, { character: '𠮟', matches: 0, skipped: false }
     ] }),
     setJoyoEntrySkipped: async (character, value) => { assert.equal(character, '猫'); skipped = value; }
   };
@@ -274,7 +276,7 @@ test('Jōyō notebook uses Japanese dictionary, source link and separate skips',
   await openCard(root, 'Jōyō kanji'); await openCard(root, 'Grade 1 Jōyō kanji');
   assert.deepEqual(words(root), ['猫', '𠮟']);
   assert.match(root.textContent, /2 characters · 1 available/);
-  assert.match(root.textContent, /exact primary standalone Japanese/);
+  assert.match(root.textContent, /びょう/); assert.doesNotMatch(root.textContent, /ねこ|One of 2 standalone|No usable, unambiguous standalone/); assert.match(root.textContent, /Onyomi unavailable/);
   assert.match(root.querySelectorAll('a').find(a => a.textContent === 'View official Jōyō source').href, /bunka\.go\.jp/);
   findText(root, 'button', 'Skip in this collection').click(); await settle(); assert.equal(skipped, true);
   assert.match(root.textContent, /Skipped in this collection/); cleanup();
@@ -284,13 +286,13 @@ test('Jōyō notebook uses Japanese dictionary, source link and separate skips',
 test('unofficial JLPT kanji navigation, level and independent skip', async () => {
   sessionValues.clear(); delete api.notebookViewState; let skipped = false, selected;
   const localApi = { ...api,
-    getEntries: async lang => lang === 'jp' ? [{ id: 8, word: '猫', meaning: 'cat' }] : [],
-    getJlptKanjiNotebook: async level => { selected = level; return { total: 1, available: 1, entries: [{ character: '猫', wordId: 8, matches: 1, skipped }] }; },
+    getEntries: async lang => lang === 'jp' ? [{ id: 8, word: '猫', furigana: 'ねこ', meaning: 'cat' }] : [],
+    getJlptKanjiNotebook: async level => { selected = level; return { total: 1, available: 1, entries: [{ character: '猫', wordId: 8, matches: 2, onyomi: ['びょう'], skipped }] }; },
     setJlptKanjiEntrySkipped: async (level, character, value) => { assert.equal(level, 5); assert.equal(character, '猫'); skipped = value; }
   };
   const root = new FakeNode('div'), cleanup = mountNotebook(root, localApi); await settle();
   await openCard(root, 'JLPT kanji (unofficial)'); await openCard(root, 'JLPT N5 kanji');
-  assert.equal(selected, 5); assert.deepEqual(words(root), ['猫']); assert.match(root.textContent, /not an official exam syllabus/);
+  assert.equal(selected, 5); assert.deepEqual(words(root), ['猫']); assert.match(root.textContent, /not an official exam syllabus/); assert.match(root.textContent, /びょう/); assert.doesNotMatch(root.textContent, /ねこ|One of 2 standalone/);
   findText(root, 'button', 'Skip in this collection').click(); await settle(); assert.equal(skipped, true); cleanup();
 });
 
