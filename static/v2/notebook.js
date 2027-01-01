@@ -58,7 +58,8 @@ export function mountNotebook(container, api) {
   function rememberCollection() {
     try { if (page === 'words' && collection.kind === 'custom' && collection.id) sessionStorage.setItem('goldfish-v2-notebook-selection', collection.id); else sessionStorage.removeItem('goldfish-v2-notebook-selection'); } catch (_) { /* Selection persistence is optional. */ }
   }
-  const previousView = api.notebookViewState;
+  const historyView = api.notebookHistory?.read();
+  const previousView = historyView || api.notebookViewState;
   let page = previousView?.current?.page || (collection.kind === 'custom' ? 'words' : 'sets'), selectedSet = previousView?.current?.selectedSet || 'saved';
   if (previousView?.current) collection = { ...previousView.current.collection };
   let selectedLanguage = previousView?.current?.selectedLanguage || canonical(api.language());
@@ -106,7 +107,7 @@ export function mountNotebook(container, api) {
   const pending = new Set();
   let confirmation = null, message = '', busy = false;
   // View order is local to this browser, separate from notebook membership and learning.
-  const viewOrders = new Map(previousView?.viewOrders || []);
+  const viewOrders = new Map(api.notebookViewState?.viewOrders || []);
   const viewKey = () => JSON.stringify([collection.kind, selectedLanguage, collection.kind === 'custom' ? collection.id : ['level', 'character'].includes(collection.kind) ? collection.level : null]);
   const itemKey = item => item.character ? JSON.stringify(['character', item.character]) : validId(item.id) ? JSON.stringify([item.lang, typeof item.id, item.id]) : null;
   function orderItems(items) {
@@ -272,7 +273,8 @@ export function mountNotebook(container, api) {
     if (!active || revision !== current) return;
     results = matched; render();
   }
-  const filterChanged = () => { confirmation = null; message = ''; void applyFilter(); };
+  let historyReady = false;
+  const filterChanged = () => { confirmation = null; message = ''; if (historyReady) saveHistory(); void applyFilter(); };
   flipMode.addEventListener('change', () => {
     try { localStorage.setItem('goldfish-notebook-flip-mode', flipMode.value); } catch (_) { /* Preference is optional. */ }
     render();
@@ -298,7 +300,7 @@ export function mountNotebook(container, api) {
     } catch (_) { message = 'Could not save the view order on this device.'; }
     render();
   });
-  const onScroll = () => { backToTop.hidden = (page !== 'words' && typeof api.getCustomNotebooks === 'function') || window.scrollY < 400; };
+  const onScroll = () => { backToTop.hidden = (page !== 'words' && typeof api.getCustomNotebooks === 'function') || window.scrollY < 400; if (historyReady) saveHistory(); };
   window.addEventListener('scroll', onScroll, { passive: true });
   backToTop.addEventListener('click', () => {
     const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -393,29 +395,35 @@ export function mountNotebook(container, api) {
   };
   const setLanguage = { hsk: 'cn', jlpt: 'jp', topik: 'ko', hskCharacters: 'cn', joyoKanji: 'jp', jlptKanji: 'jp' };
   const navigation = previousView?.navigation?.slice() || [];
-  let navigationRevision = 0;
+  let navigationRevision = 0, backPending = false;
   const snapshot = () => ({ page, selectedSet, selectedLanguage, collection: { ...collection }, search: search.value, scroll: window.scrollY });
+  const historyState = () => ({ current: snapshot(), navigation: navigation.slice() });
+  function saveHistory() { if (active && supportsCollections) api.notebookHistory?.replace(historyState()); }
+  function pushHistory() { api.notebookHistory?.push(historyState()); }
   function restore(snapshot) {
+    historyReady = false;
     const current = ++navigationRevision;
     ({ page, selectedSet, selectedLanguage, collection } = snapshot);
     search.value = snapshot.search; confirmation = null; message = '';
     rememberCollection();
-    void refreshCollections().then(() => { if (active && navigationRevision === current && page === snapshot.page && selectedSet === snapshot.selectedSet && selectedLanguage === snapshot.selectedLanguage && collection.kind === snapshot.collection.kind && collection.id === snapshot.collection.id && collection.level === snapshot.collection.level) window.scrollTo({ top: snapshot.scroll, behavior: 'auto' }); });
+    void refreshCollections().then(() => { if (active && navigationRevision === current && page === snapshot.page && selectedSet === snapshot.selectedSet && selectedLanguage === snapshot.selectedLanguage && collection.kind === snapshot.collection.kind && collection.id === snapshot.collection.id && collection.level === snapshot.collection.level) { window.scrollTo({ top: snapshot.scroll, behavior: 'auto' }); historyReady = true; saveHistory(); } });
   }
   function goTo(next, set, select) {
-    if (busy || pending.size) return;
-    navigation.push(snapshot());
-    navigationRevision++; page = next;
+    if (busy || pending.size || backPending) return;
+    saveHistory(); navigation.push(snapshot());
+    historyReady = true; navigationRevision++; page = next;
     if (set) selectedSet = set;
     if (select) select();
     confirmation = null; message = ''; search.value = '';
-    rememberCollection(); window.scrollTo({ top: 0, behavior: 'auto' }); void refreshCollections();
+    rememberCollection(); window.scrollTo({ top: 0, behavior: 'auto' }); pushHistory(); void refreshCollections();
   }
   function goBack() {
-    if (busy || pending.size) return;
+    if (busy || pending.size || backPending) return;
+    if (api.notebookHistory?.read()?.depth > 0) { backPending = true; saveHistory(); api.notebookHistory.back(); return; }
     const previous = navigation.pop();
     if (previous) restore(previous);
     else { navigationRevision++; page = page === 'words' ? 'notebooks' : 'sets'; search.value = ''; confirmation = null; message = ''; rememberCollection(); window.scrollTo({ top: 0, behavior: 'auto' }); void refreshCollections(); }
+    saveHistory();
   }
   function drawCollections() {
     if (!supportsCollections || !active) return;
@@ -474,7 +482,7 @@ export function mountNotebook(container, api) {
         const actions = node('div', null, 'notebook-collection-actions');
         const nameLabel = node('label', 'New notebook name '), name = node('input'); name.maxLength = 120; name.placeholder = 'Notebook name'; name.disabled = busy; nameLabel.append(name);
         const create = node('button', 'Create notebook'); create.type = 'button'; create.disabled = busy;
-        create.addEventListener('click', () => { const value = name.value; void mutateCollection(async () => { const book = await api.createNotebook(value); navigation.push(snapshot()); collection = { kind: 'custom', id: book.id }; page = 'words'; search.value = ''; rememberCollection(); }, 'Notebook created.'); });
+        create.addEventListener('click', () => { const value = name.value; void mutateCollection(async () => { const book = await api.createNotebook(value); saveHistory(); navigation.push(snapshot()); collection = { kind: 'custom', id: book.id }; page = 'words'; search.value = ''; rememberCollection(); window.scrollTo({ top: 0, behavior: 'auto' }); pushHistory(); }, 'Notebook created.'); });
         actions.append(nameLabel, create); collections.append(actions);
       }
       return;
@@ -505,7 +513,7 @@ export function mountNotebook(container, api) {
       const rename = node('button', 'Rename'); rename.type = 'button'; rename.disabled = busy;
       rename.addEventListener('click', () => { const value = renameInput.value; void mutateCollection(() => api.renameNotebook(book.id, value), 'Notebook renamed.'); });
       const remove = node('button', 'Delete notebook'); remove.type = 'button'; remove.disabled = busy;
-      remove.addEventListener('click', () => { if (confirm(`Delete “${book.name}”? Saved words and learning progress will not be deleted.`)) void mutateCollection(async () => { await api.deleteNotebook(book.id); collection = { kind: 'saved' }; page = 'notebooks'; rememberCollection(); }, 'Notebook deleted; saved words and learning are unchanged.'); });
+      remove.addEventListener('click', () => { if (confirm(`Delete “${book.name}”? Saved words and learning progress will not be deleted.`)) void mutateCollection(async () => { await api.deleteNotebook(book.id); collection = { kind: 'saved' }; page = 'notebooks'; rememberCollection(); saveHistory(); }, 'Notebook deleted; saved words and learning are unchanged.'); });
       manageActions.append(renameLabel, rename, remove); manage.append(manageActions); collections.append(manage);
     } else if (collection.kind === 'character') {
       const joyo = selectedSet === 'joyoKanji';
@@ -556,6 +564,11 @@ export function mountNotebook(container, api) {
       if (active && current === loadRevision) { message = error?.message || 'Could not load notebook collections; no records were changed.'; drawCollections(); render(); }
     }
   }
-  if (supportsCollections) { if (!previousView && collection.kind === 'custom') selectedSet = 'custom'; if (previousView?.current) restore(previousView.current); else void refreshCollections(); } else void load();
+  if (supportsCollections) {
+    if (!previousView && collection.kind === 'custom') selectedSet = 'custom';
+    if (!historyView && previousView?.current) api.notebookHistory?.replace({ current: previousView.current, navigation: navigation.slice() }, 0);
+    if (previousView?.current) restore(previousView.current);
+    else { historyReady = true; saveHistory(); void refreshCollections(); }
+  } else void load();
   return () => { closeMeaningDialog(false); if (supportsCollections) api.notebookViewState = { current: snapshot(), navigation: navigation.slice(), viewOrders: [...viewOrders] }; active = false; revision++; loadRevision++; search.removeEventListener('input', filterChanged); window.removeEventListener('scroll', onScroll); };
 }

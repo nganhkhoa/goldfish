@@ -9,7 +9,7 @@ import { mountEntry } from './entry.js?v=20261228-4';
 import { hskCharacters } from './hsk-character-list.js';
 import { joyoKanji } from './joyo-kanji-list.js';
 import { joyoGrades, jlptKanji } from './japanese-kanji-groups.js';
-import { mountNotebook } from './notebook.js?v=20270101-meaning-dialog';
+import { mountNotebook } from './notebook.js?v=20270101-notebook-history';
 
 const store = createStorage({ hskCharacters, joyoKanji, joyoGrades, jlptKanji });
 const content = document.querySelector('#content');
@@ -61,7 +61,14 @@ async function getEntries(lang) {
   if (lang !== 'jp' && lang !== 'ja') return entries;
   return entries.map(e => presentJapaneseEntry(e, japaneseEntryReadingOverrides));
 }
-const api = { ...store, getEntries, levelCorrections: { japaneseLevelReadingOverrides, japaneseEntryReadingOverrides, chineseLevelEntryOverrides, chineseLevelWordOverrides, koreanLevelWordOverrides }, language: () => language, escape: esc, entryUrl, notify: text => { notice.textContent = text; },
+// Notebook selections are entries in the same browser history as app routes.
+const notebookHistory = {
+  read: () => history.state?.goldfishNotebook || null,
+  replace: (value, depth = notebookHistory.read()?.depth || 0) => history.replaceState({ ...(history.state || {}), goldfishNotebook: { ...value, depth } }, '', location.href),
+  push: value => history.pushState({ goldfishNotebook: { ...value, depth: (notebookHistory.read()?.depth || 0) + 1 } }, '', location.href),
+  back: () => history.back()
+};
+const api = { ...store, notebookHistory, getEntries, levelCorrections: { japaneseLevelReadingOverrides, japaneseEntryReadingOverrides, chineseLevelEntryOverrides, chineseLevelWordOverrides, koreanLevelWordOverrides }, language: () => language, escape: esc, entryUrl, notify: text => { notice.textContent = text; },
   setSearchQuery: query => { if (view !== 'search') return; searchQuery = query; history.replaceState(null, '', routeUrl('search', language, null, query)); currentUrl = location.href; } };
 // Learning backup has its own explicit controls; never silently start Drive sync.
 delete api.syncLearning;

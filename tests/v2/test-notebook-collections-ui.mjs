@@ -318,3 +318,35 @@ test('back restores prior language, query and scroll, including after a notebook
     assert.equal(other.querySelectorAll('input').find(n => n.type === 'search').value, 'hello');
   } finally { cleanup(); window.scrollTo = originalScroll; window.scrollY = 0; }
 });
+
+test('notebook selections use browser history and restore query on back and forward', async () => {
+  sessionValues.clear(); books = []; const root = new FakeNode('div');
+  let index = 0, entries = [null], cleanup;
+  const localApi = { ...api };
+  delete localApi.notebookViewState;
+  const clone = value => structuredClone(value);
+  const move = async delta => {
+    index += delta; cleanup(); cleanup = mountNotebook(root, localApi); await settle();
+  };
+  localApi.notebookHistory = {
+    read: () => entries[index],
+    replace: (value, depth = entries[index]?.depth || 0) => { entries[index] = clone({ ...value, depth }); },
+    push: value => { entries = entries.slice(0, index + 1); entries.push(clone({ ...value, depth: (entries[index]?.depth || 0) + 1 })); index++; },
+    back: () => { void move(-1); }
+  };
+  cleanup = mountNotebook(root, localApi); await settle();
+  try {
+    await openCard(root, 'Saved words'); await openCard(root, 'Chinese saved words');
+    const search = root.querySelectorAll('input').find(n => n.type === 'search');
+    search.value = 'hello'; search.dispatchEvent(new Event('input')); await settle();
+    assert.equal(entries.length, 3); assert.equal(entries[2].current.search, 'hello');
+    await back(root); assert.ok(cards(root).includes('Chinese saved words'));
+    await move(1);
+    assert.equal(root.querySelectorAll('input').find(n => n.type === 'search').value, 'hello');
+    assert.deepEqual(words(root), ['你好']);
+    await move(-1); await move(-1);
+    assert.ok(cards(root).includes('Saved words'));
+    await openCard(root, 'HSK');
+    assert.equal(entries.length, 2, 'new selection discards forward branch');
+  } finally { cleanup(); }
+});

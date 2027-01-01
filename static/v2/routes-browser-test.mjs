@@ -44,9 +44,10 @@ try {
   await page.reload(); await page.getByText('Chinese dictionary entry').waitFor();
   assert.ok(await page.getByText('hello',{exact:true}).count());
   await page.getByRole('button', {name:'Save to notebook', exact:true}).click();
-  await page.getByRole('button', {name:'Remove from notebook'}).click();
+  await page.getByRole('button', {name:'Save to Saved words'}).click();
+  await page.getByRole('button', {name:'Remove from Saved words'}).click();
   await page.getByRole('button', {name:'Cancel', exact:true}).click();
-  await page.getByRole('button', {name:'Remove from notebook'}).click();
+  await page.getByRole('button', {name:'Remove from Saved words'}).click();
   await page.getByRole('button', {name:'Confirm removal'}).click();
   await page.getByRole('button', {name:'Save to notebook', exact:true}).waitFor();
   await page.goBack(); await page.locator('.search-result a[data-route]').waitFor();
@@ -63,10 +64,56 @@ try {
   assert.equal(await page.evaluate(() => localStorage.getItem('goldfish-v2-language')), 'cn');
   await page.getByRole('navigation', {name:'Notebook navigation'}).getByRole('button', {name:'Saved words'}).click();
   await card('Chinese saved words').click();
-  await page.locator('.notebook-item').getByRole('link', {name:'你好'}).waitFor();
+  await page.locator('.notebook-word').getByText('你好', {exact:true}).waitFor();
+  const notebookSearch = page.getByPlaceholder('Word, reading, meaning, ID, or tag');
+  await notebookSearch.fill('hello');
   await page.reload();
+  await page.locator('.notebook-word').getByText('你好', {exact:true}).waitFor();
+  assert.equal(await notebookSearch.inputValue(), 'hello');
+  // Browser Back/Forward traverses notebook selections without changing routes.
+  await page.goBack(); await card('Chinese saved words').waitFor();
+  await page.goBack(); await page.getByText('No saved Japanese words yet.').waitFor();
+  await page.goForward(); await card('Chinese saved words').waitFor();
+  await page.goForward(); await page.locator('.notebook-word').getByText('你好', {exact:true}).waitFor();
+  assert.equal(await notebookSearch.inputValue(), 'hello');
+  // In-app Back uses the same history, so Forward returns to the selection.
+  await page.getByRole('button', {name:'← Back'}).click(); await card('Chinese saved words').waitFor();
+  await page.goForward(); await page.locator('.notebook-word').getByText('你好', {exact:true}).waitFor();
+  // Visiting an entry and returning must restore the exact notebook selection.
+  await page.locator('.notebook-item summary').click();
+  await page.getByRole('link', {name:'Open dictionary entry'}).click();
+  await page.getByText('Chinese dictionary entry').waitFor();
+  await page.goBack(); await page.locator('.notebook-word').getByText('你好', {exact:true}).waitFor();
+  assert.equal(await notebookSearch.inputValue(), 'hello');
+  // A new branch discards Forward; repeated Back still reaches the previous route.
+  await page.getByRole('navigation', {name:'Notebook navigation'}).getByRole('button', {name:'All sets'}).click();
   await page.getByRole('heading', {name:'Choose a set'}).waitFor();
+  await page.goBack(); await page.locator('.notebook-word').getByText('你好', {exact:true}).waitFor();
+  assert.equal(await notebookSearch.inputValue(), 'hello');
+  await page.goBack(); await card('Chinese saved words').waitFor();
+  await page.goBack(); await page.getByText('No saved Japanese words yet.').waitFor();
+  await page.goBack(); await card('Japanese saved words').waitFor();
+  await page.goBack(); await page.getByRole('heading', {name:'Choose a set'}).waitFor();
+  await page.goBack(); await page.locator('.search-result a[data-route]').waitFor();
+  assert.equal(await page.locator('input[type=search]').inputValue(), '你好');
+  await page.goForward(); await page.getByRole('heading', {name:'Choose a set'}).waitFor();
   assert.equal(await page.locator('.intro .language').isVisible(), false);
+  // Creation and language selection also participate in browser history.
+  await card('Custom notebooks').click();
+  await page.waitForTimeout(200); // Collection refresh redraws the form.
+  await page.getByPlaceholder('Notebook name').fill('Travel');
+  await page.getByRole('button', {name:'Create notebook'}).click();
+  await page.getByText('Showing Chinese words only', {exact:false}).waitFor();
+  await page.getByLabel('Show and add words in').selectOption('jp');
+  await page.getByText('Showing Japanese words only', {exact:false}).waitFor();
+  await page.goBack(); await page.getByText('Showing Chinese words only', {exact:false}).waitFor();
+  await page.goForward(); await page.getByText('Showing Japanese words only', {exact:false}).waitFor();
+  await page.locator('[data-view=reader]').click(); assert.match(page.url(), /#\/reader/);
+  await page.getByRole('heading',{name:'Reading'}).waitFor();
+  await page.goBack(); await page.getByText('Showing Japanese words only', {exact:false}).waitFor();
+  await page.goBack(); await page.getByText('Showing Chinese words only', {exact:false}).waitFor();
+  await page.goBack(); await card('Travel').waitFor();
+  await page.goForward(); await page.getByText('Showing Chinese words only', {exact:false}).waitFor();
   await page.locator('[data-view=reader]').click(); assert.match(page.url(), /#\/reader/);
   assert.equal(await page.locator('.intro .language').isVisible(), true);
   assert.equal(await page.locator('.intro [data-lang=cn]').getAttribute('aria-pressed'), 'true');
