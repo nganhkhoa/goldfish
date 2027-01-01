@@ -9,7 +9,7 @@ import { mountEntry } from './entry.js?v=20261228-4';
 import { hskCharacters } from './hsk-character-list.js';
 import { joyoKanji } from './joyo-kanji-list.js';
 import { joyoGrades, jlptKanji } from './japanese-kanji-groups.js';
-import { mountNotebook } from './notebook.js?v=20270101-kanji-groups';
+import { mountNotebook } from './notebook.js?v=20270101-meaning-dialog';
 
 const store = createStorage({ hskCharacters, joyoKanji, joyoGrades, jlptKanji });
 const content = document.querySelector('#content');

@@ -15,7 +15,7 @@
 .notebook-view .notebook-item p { margin: .3rem 0; line-height: 1.4; }
 .notebook-view .notebook-flip {
   display: flex; align-items: center; justify-content: center;
-  width: 100%; min-height: 10rem; height: auto;
+  width: 100%; height: 10rem; overflow: hidden;
   padding: 1rem .7rem; text-align: center; white-space: normal;
   overflow-wrap: anywhere; background: var(--surface); color: var(--ink);
 }
@@ -23,7 +23,17 @@
 .notebook-front[hidden], .notebook-back[hidden] { display: none; }
 .notebook-word { display: block; font-size: 1.65rem; font-weight: 700; line-height: 1.3; }
 .notebook-reading { display: block; margin-top: .4rem; color: var(--reading); font-size: .95rem; }
-.notebook-meaning { display: block; font-size: .95rem; line-height: 1.45; }
+.notebook-meaning { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; line-clamp: 5; overflow: hidden; font-size: .95rem; line-height: 1.45; }
+.notebook-word, .notebook-reading { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+.notebook-view .notebook-full-meaning { margin: .5rem 0 0; font-size: .85rem; }
+.notebook-meaning-dialog {
+  box-sizing: border-box; width: min(36rem, calc(100% - 2rem)); max-height: min(80vh, 40rem);
+  overflow: auto; padding: 1.25rem; border: 1px solid var(--line); border-radius: .75rem;
+  color: var(--ink); background: var(--paper); box-shadow: var(--shadow); overflow-wrap: anywhere;
+}
+.notebook-meaning-dialog::backdrop { background: rgb(0 0 0 / .55); }
+.notebook-meaning-dialog h2 { margin: 0 0 .75rem; }
+.notebook-meaning-dialog p { white-space: pre-wrap; line-height: 1.5; }
 .notebook-help { color: var(--muted); font-size: .85rem; }
 .notebook-warning { color: var(--muted); font-size: .8rem; }
 .notebook-view .notebook-details { margin: .65rem 0 0; font-size: .8rem; }

@@ -66,7 +66,9 @@ class FakeNode {
     return !event.defaultPrevented;
   }
   click() { if (!this.disabled) this.dispatchEvent(new Event('click', { bubbles: true, cancelable: true })); }
-  focus() {}
+  focus() { document.activeElement = this; }
+  showModal() { this.open = true; }
+  close() { this.open = false; this.dispatchEvent(new Event('close')); }
 }
 function descendants(node) { return node.childNodes.flatMap(child => [child, ...descendants(child)]); }
 const document = { createElement: tag => new FakeNode(tag), createTextNode: text => { const n = new FakeNode(); n.textContent = text; return n; } };
@@ -173,5 +175,48 @@ test('search filters distinct cards without losing flip functionality or complet
     assert.ok(faces(card).back.textContent.includes(longMeaning));
     search.value = 'no such saved word'; search.dispatchEvent(new Event('input', { bubbles: true })); await tick(); assert.equal(cards(root).length, 0);
     search.value = ''; search.dispatchEvent(new Event('input', { bubbles: true })); await tick(); assert.equal(cards(root).length, 2);
+  } finally { cleanup(); }
+});
+
+test('full meaning opens a named modal outside the grid, closes and restores focus', async () => {
+  stored.clear(); const { root, cleanup } = await mounted();
+  try {
+    const article = all(root, '.notebook-item')[0], card = article.querySelector('.notebook-flip');
+    const trigger = article.querySelector('.notebook-full-meaning');
+    const dialog = root.querySelector('.notebook-meaning-dialog');
+    assert.equal(trigger.tagName, 'BUTTON'); assert.equal(trigger.getAttribute('aria-haspopup'), 'dialog');
+    assert.equal(card.contains(trigger), false); assert.equal(root.querySelector('.notebook-list').contains(dialog), false);
+    trigger.focus(); trigger.click();
+    assert.equal(dialog.open, true); assert.equal(dialog.getAttribute('aria-label'), 'Full meaning for 你好');
+    assert.equal(dialog.querySelector('p').textContent, longMeaning);
+    const close = dialog.querySelector('button'); assert.equal(document.activeElement, close);
+    close.click(); assert.equal(dialog.open, false); assert.equal(document.activeElement, trigger);
+    trigger.click();
+    const cancel = new Event('cancel', { cancelable: true }); dialog.dispatchEvent(cancel);
+    assert.equal(cancel.defaultPrevented, true); assert.equal(dialog.open, false); assert.equal(document.activeElement, trigger);
+    card.click(); state(card, true); card.click(); state(card, false);
+    const css = await readFile('static/v2/notebook.css', 'utf8');
+    assert.match(css, /height:\s*10rem/); assert.match(css, /-webkit-line-clamp:\s*5/);
+  } finally { cleanup(); }
+});
+
+test('modal shows the selected card meaning and closes on unmount', async () => {
+  stored.clear(); const { root, cleanup } = await mounted();
+  const dialog = root.querySelector('.notebook-meaning-dialog');
+  const triggers = root.querySelectorAll('.notebook-full-meaning');
+  triggers[1].click(); assert.equal(dialog.querySelector('p').textContent, 'goodbye farewell');
+  assert.equal(dialog.getAttribute('aria-label'), 'Full meaning for 再见');
+  cleanup(); assert.equal(dialog.open, false);
+});
+
+test('closing after a filtered-out opener returns focus to the notebook heading', async () => {
+  stored.clear(); const { root, cleanup } = await mounted();
+  try {
+    const dialog = root.querySelector('.notebook-meaning-dialog');
+    root.querySelector('.notebook-full-meaning').click();
+    const search = all(root, 'input').find(n => n.type === 'search');
+    search.value = 'parting'; search.dispatchEvent(new Event('input')); await tick();
+    dialog.querySelector('button').click();
+    assert.equal(document.activeElement, root.querySelector('h1'));
   } finally { cleanup(); }
 });
